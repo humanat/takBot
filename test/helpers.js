@@ -11,6 +11,9 @@ function useTempRoot(t) {
   fs.mkdirSync(path.join(dir, "data"));
   fs.mkdirSync(path.join(dir, "ptn"));
   paths.setRoot(dir);
+  // There is no Discord client in tests, so never start a real timer: the
+  // timer files are still written, but nothing is scheduled.
+  t.mock.method(util, "setTimer", async () => {});
   t.after(() => {
     paths.setRoot(previous);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -84,6 +87,59 @@ function discordMessage(channel, member, content) {
   };
 }
 
+// A channel message that can also be replied to, the way a message arriving
+// with a reply() is: takBot answers it with reply() rather than channel.send().
+function replyingMessage(channel, member, content) {
+  return Object.assign(discordMessage(channel, member, content), {
+    replies: [],
+    async reply(payload) {
+      this.replies.push(payload);
+    },
+    async fetchReply() {
+      return { id: "r", content: this.replies.at(-1).content, async pin() {} };
+    },
+  });
+}
+
+// A slash command interaction. `type` marks it as one, so boards are sent
+// as replies rather than channel messages.
+function interaction(channel, member) {
+  return {
+    type: 2,
+    channel,
+    channelId: channel.id,
+    member,
+    user: member.user,
+    replied: false,
+    deferred: false,
+    replies: [],
+    async reply(payload) {
+      this.replies.push(payload);
+      this.replied = true;
+    },
+    async fetchReply() {
+      return {
+        id: "r",
+        content: this.replies.at(-1).content,
+        async pin() {},
+      };
+    },
+  };
+}
+
+// Play the plies in turn order, each by whichever seeded player is to move.
+async function play(channel, plies) {
+  for (const ply of plies) {
+    const game = util.getGameData({ channel });
+    const id = game.turnMarker === "1" ? game.player1Id : game.player2Id;
+    const name = id === game.player1Id ? game.player1 : game.player2;
+    await util.handleMove(
+      discordMessage(channel, fakeMember(id, name), ply),
+      ply,
+    );
+  }
+}
+
 // Write a game the way /tak does, and return its gameData.
 function seedGame(channel, overrides = {}) {
   const gameData = {
@@ -109,5 +165,8 @@ module.exports = {
   fakeMember,
   fakeChannel,
   discordMessage,
+  replyingMessage,
+  interaction,
+  play,
   seedGame,
 };
