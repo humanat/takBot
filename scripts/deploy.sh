@@ -106,13 +106,18 @@ fi
 back() {
   echo "Putting the host back on ${PREV_SHA:0:7} ($PREV_BRANCH)." >&2
   git checkout --quiet -B "$PREV_BRANCH" "$PREV_SHA"
-  git submodule update --init --quiet
+  git submodule update --init --quiet || true
 }
 
 # Local changes on the host that the new commit doesn't touch are kept; ones
 # it does touch stop the checkout here, before anything has changed.
 git checkout --quiet -B "$BRANCH" "$SHA"
-git submodule update --init --quiet
+# The submodule comes from its own remote, so its commit must be pushed there
+if ! git submodule update --init --quiet; then
+  echo "Couldn't fetch the TPS-Ninja commit this deploy needs. Is it pushed?" >&2
+  back
+  exit 1
+fi
 
 if ! git diff --quiet "$PREV_SHA" "$SHA" -- package-lock.json; then
   echo "Dependencies changed: installing."
