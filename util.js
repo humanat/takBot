@@ -1017,14 +1017,12 @@ module.exports = {
         files,
         ...extra,
       };
-      if (!msg.type || !msg.reply) {
-        // Normal message
-        return await msg.channel.send(content);
-      } else {
-        // Assume slash command interaction
+      if (module.exports.isInteraction(msg)) {
         await msg.reply(content);
         return await msg.fetchReply();
       }
+      // A typed message, a reply to one included, or a remote caller
+      return await msg.channel.send(content);
     } catch (err) {
       console.error(err);
     }
@@ -1042,13 +1040,22 @@ module.exports = {
           ? content
           : "I wanted to send a message but it was too long 😢";
       if (isReply) {
-        await msg.reply({ content: payload, ephemeral });
-        return await msg.fetchReply();
+        const reply = await msg.reply({ content: payload, ephemeral });
+        return module.exports.isInteraction(msg)
+          ? await msg.fetchReply()
+          : reply;
       }
       return await msg.channel.send(payload);
     } catch (err) {
       console.error(err);
     }
+  },
+
+  // A slash command interaction, which can be answered with reply() and then
+  // fetchReply(). A Message also has reply() (and a type of 19 when it is a
+  // reply to another message), but only an interaction has fetchReply().
+  isInteraction(msg) {
+    return typeof msg.fetchReply === "function";
   },
 
   async pinMessage(message) {

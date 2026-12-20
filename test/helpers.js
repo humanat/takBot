@@ -79,29 +79,33 @@ function fakeChannel(id, name = "") {
   return channel;
 }
 
-// A plain channel message: it has no reply(), so takBot sends to the channel.
-function discordMessage(channel, member, content) {
+// A typed channel message, shaped like a discord.js Message: type 0, or 19
+// when it is itself a reply to another message; reply() posts a message
+// replying to it and resolves to that message; and, unlike an interaction, it
+// has no fetchReply().
+function discordMessage(channel, member, content, type = 0) {
   return {
+    type,
     channel,
     channelId: channel.id,
     author: member,
     member,
     content,
-  };
-}
-
-// A channel message that can also be replied to, the way a message arriving
-// with a reply() is: takBot answers it with reply() rather than channel.send().
-function replyingMessage(channel, member, content) {
-  return Object.assign(discordMessage(channel, member, content), {
     replies: [],
     async reply(payload) {
       this.replies.push(payload);
+      return {
+        id: "r" + this.replies.length,
+        content: payload.content,
+        async pin() {},
+      };
     },
-    async fetchReply() {
-      return { id: "r", content: this.replies.at(-1).content, async pin() {} };
-    },
-  });
+  };
+}
+
+// The same message, typed as a Discord reply to another message (type 19).
+function replyingMessage(channel, member, content) {
+  return discordMessage(channel, member, content, 19);
 }
 
 // A slash command interaction. `type` marks it as one, so boards are sent
