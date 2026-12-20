@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require("discord.js");
+const { parseTPS } = require("../TPS-Ninja/src");
 const { emitGameChanged } = require("../events");
 const {
   clearDeleteTimer,
@@ -59,6 +60,12 @@ module.exports = {
     gameData.gameId = gameId;
 
     interaction.channel.setName(`${gameData.player1}-🆚-${gameData.player2}`);
+    // The move number is not stored with the game: a game started from a TPS
+    // begins at that position's number, as /tak computes it.
+    if (gameData.initialTPS) {
+      gameData.moveNumber = Number(parseTPS(gameData.initialTPS).linenum);
+    }
+
     let canvas;
     try {
       canvas = drawBoard(

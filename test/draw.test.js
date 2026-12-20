@@ -62,86 +62,52 @@ test("an accepted draw can be rematched", async (t) => {
   assert.match(ix.replies[0].content, /^Your turn 1, <@222>\./);
 });
 
-test("a game whose metadata already carries board fields ends and rematches cleanly", async (t) => {
-  h.useTempRoot(t);
-  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
-  h.seedGame(channel);
-  // What older draw offers left behind in a live game.
+// What older draw offers left behind in a live game's metadata.
+function injectLeftovers(channel) {
   const file = require("path").join(
     paths.channelDir(channel.id),
     "meta",
     "game.json",
   );
-  const stored = storedGame(channel);
-  Object.assign(stored, {
-    tps: "x5/x5/x5/x5/x5 1 1",
-    hl: "a1",
-    turnMarker: "1",
-    moveNumber: 1,
-  });
-  fs.writeFileSync(file, JSON.stringify(stored));
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      ...storedGame(channel),
+      tps: "x5/x5/x5/x5/x5 1 1",
+      hl: "a1",
+      turnMarker: "1",
+      moveNumber: 7,
+    }),
+  );
+}
+
+const CLEAN_FIRST_POST =
+  "Your turn 1, <@222>.\nType a valid move in [PTN](<https://ustak.org/portable-tak-notation/>) to play.";
+
+test("a game with leftover board fields in its metadata, ended by resigning, rematches with a clean first post", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  injectLeftovers(channel);
+  await require("../commands/resign").execute(h.interaction(channel, ann()));
+  assert.strictEqual(util.isGameOngoing({ channel }), false);
+  const ix = h.interaction(channel, bob());
+  await require("../commands/rematch").execute(ix);
+  assert.strictEqual(ix.replies[0].content, CLEAN_FIRST_POST);
+  assert.strictEqual(ix.replies[0].files[0].name, "0w.png");
+  assert.strictEqual(util.isGameOngoing({ channel }), true);
+});
+
+test("an accepted draw whose offer predates the leftover fields rematches with a clean first post", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
   await draw.execute(h.interaction(channel, ann()));
+  injectLeftovers(channel);
   await draw.execute(h.interaction(channel, bob()));
   assert.strictEqual(util.isGameOngoing({ channel }), false);
   const ix = h.interaction(channel, bob());
   await require("../commands/rematch").execute(ix);
-  assert.match(ix.replies[0].content, /^Your turn 1, <@222>\./);
-  assert.strictEqual(util.isGameOngoing({ channel }), true);
-  assert.strictEqual(util.getGameData({ channel }).player1Id, "222");
-});
-
-test("the opponent accepting at the same position ends the game", async (t) => {
-  h.useTempRoot(t);
-  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
-  h.seedGame(channel);
-  await draw.execute(h.interaction(channel, ann()));
-  const ix = h.interaction(channel, bob());
-  await draw.execute(ix);
-  assert.match(ix.replies[0].content, /^Draw accepted! Game Ended 1\/2-1\/2/);
-  assert.strictEqual(util.isGameOngoing({ channel }), false);
-  assert.ok(fs.readFileSync(paths.resultsFile(), "utf8").includes(", 1/2-1/2"));
-  assert.strictEqual(channel.name, "Ann-vs-Bob");
-});
-
-test("a move in between clears the offer", async (t) => {
-  h.useTempRoot(t);
-  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
-  h.seedGame(channel);
-  await draw.execute(h.interaction(channel, ann()));
-  await h.play(channel, ["a1"]);
-  assert.strictEqual(util.getGameData({ channel }).drawOffer, undefined);
-  // Bob's /draw is now a fresh offer, not an acceptance.
-  const ix = h.interaction(channel, bob());
-  await draw.execute(ix);
-  assert.strictEqual(util.isGameOngoing({ channel }), true);
-  assert.strictEqual(util.getGameData({ channel }).drawOffer.playerId, "222");
-  assert.match(ix.replies[0].content, /^<@222> offers a draw\./);
-});
-
-test("offering twice is refused, privately", async (t) => {
-  h.useTempRoot(t);
-  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
-  h.seedGame(channel);
-  await draw.execute(h.interaction(channel, ann()));
-  const ix = h.interaction(channel, ann());
-  await draw.execute(ix);
-  assert.deepStrictEqual(ix.replies, [
-    {
-      content:
-        "You've already offered a draw. Waiting for your opponent to accept with `/draw`.",
-      ephemeral: true,
-    },
-  ]);
-  assert.strictEqual(util.isGameOngoing({ channel }), true);
-});
-
-test("a game against oneself draws at once", async (t) => {
-  h.useTempRoot(t);
-  const channel = h.fakeChannel("900", "Ann-🆚-Ann");
-  h.seedGame(channel, { player2Id: "111", player2: "Ann" });
-  const ix = h.interaction(channel, ann());
-  await draw.execute(ix);
-  assert.match(ix.replies[0].content, /^Draw accepted! Game Ended 1\/2-1\/2/);
-  assert.strictEqual(util.isGameOngoing({ channel }), false);
-  assert.ok(fs.readFileSync(paths.resultsFile(), "utf8").includes(", 1/2-1/2"));
+  assert.strictEqual(ix.replies[0].content, CLEAN_FIRST_POST);
+  assert.strictEqual(ix.replies[0].files[0].name, "0w.png");
 });

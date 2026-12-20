@@ -373,6 +373,8 @@ module.exports = {
       data = JSON.parse(
         fs.readFileSync(path.join(metaDir, "game.json"), "utf8"),
       );
+      // Older versions stored the derived fields here; never trust them.
+      for (const key of DERIVED_GAME_FIELDS) delete data[key];
 
       // Get the latest board state
       if (fs.existsSync(tpsDir)) {
