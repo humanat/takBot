@@ -721,11 +721,10 @@ module.exports = {
     if (gameData.initialTPS) {
       data += `[TPS "${gameData.initialTPS}"]\n`;
     }
-    if (gameData.caps) {
-      data += `[caps "${gameData.caps}"]\n`;
-    }
-    if (gameData.flats) {
-      data += `[flats "${gameData.flats}"]\n`;
+    for (const tag of ["caps", "flats", "caps1", "flats1", "caps2", "flats2"]) {
+      if (gameData[tag] != null) {
+        data += `[${tag} "${gameData[tag]}"]\n`;
+      }
     }
     try {
       fs.writeFileSync(filePath, data);

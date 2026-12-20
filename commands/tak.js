@@ -396,15 +396,16 @@ async function startGame(msg, opponent, params = {}) {
     msg.channel.setName(channelName);
   }
 
-  // Only now, so a thread that couldn't be made leaves no file behind
-  gameData.gameId = createPtnFile(gameData);
-
+  // Only now, so a thread that couldn't be made leaves no file behind. The
+  // piece counts go in first, for the file's header.
   if (caps != null) gameData.caps = caps;
   if (flats != null) gameData.flats = flats;
   if (caps1 != null) gameData.caps1 = caps1;
   if (flats1 != null) gameData.flats1 = flats1;
   if (caps2 != null) gameData.caps2 = caps2;
   if (flats2 != null) gameData.flats2 = flats2;
+  gameData.gameId = createPtnFile(gameData);
+
   Object.assign(gameData, boardPrefs);
   if (params.allowLinks === false) gameData.allowLinks = false;
   if (params.blind) gameData.blind = true;

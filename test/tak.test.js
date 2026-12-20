@@ -144,3 +144,58 @@ test("/tak says so privately when the thread can't be made, and leaves nothing",
     [],
   );
 });
+
+function ptnOf(channel) {
+  const { gameId } = util.getGameData({ channel });
+  return fs.readFileSync(paths.ptnFile(gameId), "utf8");
+}
+
+test("the PTN file carries the game's piece counts", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  await tak.execute(slash(home, { caps: 2, flats: 20 }), client);
+  const ptn = ptnOf(home.createdThreads[0]);
+  assert.match(ptn, /\[caps "2"\]\n\[flats "20"\]\n/);
+  assert.doesNotMatch(ptn, /caps[12]|flats[12]/);
+});
+
+test("the PTN file carries per-player piece counts", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  await tak.execute(
+    slash(home, { caps1: 1, flats1: 18, caps2: 0, flats2: 21 }),
+    client,
+  );
+  const ptn = ptnOf(home.createdThreads[0]);
+  assert.match(
+    ptn,
+    /\[caps1 "1"\]\n\[flats1 "18"\]\n\[caps2 "0"\]\n\[flats2 "21"\]\n/,
+  );
+  assert.doesNotMatch(ptn, /\[caps "|\[flats "/);
+});
+
+test("a game with no piece counts has none in its PTN file", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  await tak.execute(slash(home, {}), client);
+  assert.doesNotMatch(ptnOf(home.createdThreads[0]), /caps|flats/);
+});
+
+test("a rematch's PTN file carries the same piece counts", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  await tak.execute(
+    slash(home, { color: 1, caps: 2, flats: 20, flats1: 18, caps2: 0 }),
+    client,
+  );
+  const thread = home.createdThreads[0];
+  const first = ptnOf(thread);
+  await resign.execute(h.interaction(thread, ann()));
+  await require("../commands/rematch").execute(h.interaction(thread, ann()));
+  const second = ptnOf(thread);
+  assert.notStrictEqual(second, first);
+  for (const tag of ["caps", "flats", "flats1", "caps2"]) {
+    const line = first.match(new RegExp(`\\[${tag} "\\d+"\\]\\n`))[0];
+    assert.ok(second.includes(line), tag);
+  }
+});
