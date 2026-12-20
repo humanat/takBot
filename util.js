@@ -216,13 +216,23 @@ module.exports = {
   },
 
   async handleMove(msg, raw) {
-    if (!module.exports.isGameOngoing(msg)) return;
+    if (!module.exports.isGameOngoing(msg)) {
+      return msg.isRemote
+        ? module.exports.sendMessage(
+            msg,
+            "There is no ongoing game in this channel.",
+            true,
+          )
+        : undefined;
+    }
 
     let gameData = module.exports.getGameData(msg);
     if (!gameData) return;
 
     if (!module.exports.isPlayer(msg.author.id, gameData)) {
-      return;
+      return msg.isRemote
+        ? module.exports.sendMessage(msg, "This isn't your game.", true)
+        : undefined;
     }
 
     if (
@@ -265,6 +275,13 @@ module.exports = {
     let nextPlayer = gameData.player1Id;
     if (gameData.turnMarker === "1") nextPlayer = gameData.player2Id;
 
+    // A remote move has no Discord message of its own to say who played it,
+    // so the post says so, without pinging the mover.
+    const playedBy = msg.isRemote ? `<@${msg.author.id}> played ` : "";
+    const sendOptions = msg.isRemote
+      ? { allowedMentions: { users: [nextPlayer] } }
+      : undefined;
+
     module.exports.clearDrawOffer(msg);
 
     if (!canvas.isGameEnd) {
@@ -276,7 +293,12 @@ module.exports = {
         ply,
         comments,
       );
-      await module.exports.sendPngToDiscord(msg, canvas, message);
+      await module.exports.sendPngToDiscord(
+        msg,
+        canvas,
+        playedBy + message,
+        sendOptions,
+      );
 
       module.exports.clearInactiveTimer(msg);
       module.exports.setInactiveTimer(msg, gameData, canvas);
@@ -298,11 +320,12 @@ module.exports = {
       const finalMessage = await module.exports.sendPngToDiscord(
         msg,
         canvas,
-        `${echoPly} | GG <@${nextPlayer}>! Game Ended ${result}` +
+        `${playedBy}${echoPly} | GG <@${nextPlayer}>! Game Ended ${result}` +
           module.exports.formatComments(comments) +
           `\nHere's a link to the completed game:\nID: [${
             gameData.gameId
           }](${module.exports.getLink(gameData.gameId)})`,
+        sendOptions,
       );
       await module.exports.pinMessage(finalMessage);
       module.exports.clearInactiveTimer(msg);
@@ -941,7 +964,7 @@ module.exports = {
 
   // Functions to send to Discord
 
-  async sendPngToDiscord(msg, canvas, message) {
+  async sendPngToDiscord(msg, canvas, message, extra) {
     const files = [];
     if (!canvas.blind) {
       files.push(
@@ -956,6 +979,7 @@ module.exports = {
       const content = {
         content: message,
         files,
+        ...extra,
       };
       if (!msg.type || !msg.reply) {
         // Normal message
@@ -972,6 +996,10 @@ module.exports = {
 
   async sendMessage(msg, content, ephemeral = false) {
     try {
+      if (msg.isRemote && ephemeral) {
+        if (!msg.rejection) msg.rejection = content;
+        return;
+      }
       const isReply = msg.reply && !msg.replied && !msg.deferred;
       const payload =
         typeof content == "string" && content.length <= 2000
