@@ -85,6 +85,7 @@ module.exports = {
         .addChoices(
           { name: "Swap", value: "swap" },
           { name: "No Swap", value: "no-swap" },
+          { name: "No-Edge Swap", value: "no-edge swap" },
           { name: "Double Black Stack", value: "double black stack" }
         )
     )
@@ -233,6 +234,7 @@ module.exports = {
       if (
         opening != "swap" &&
         opening != "no-swap" &&
+        opening != "no-edge swap" &&
         opening != "double black stack"
       ) {
         return sendMessage(interaction, "Invalid opening.", true);
