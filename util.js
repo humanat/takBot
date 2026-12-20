@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const { compressToEncodedURIComponent } = require("lz-string");
 const { TPStoCanvas, parseTPS } = require("./TPS-Ninja/src");
 const { Ply } = require("./TPS-Ninja/src/Ply");
+const paths = require("./paths");
 
 // Constants
 const DELETE_TIMER_MS = 864e5;
@@ -52,20 +53,18 @@ function tagDateTime() {
   const now = new Date();
   return (
     `[Date "${now.getUTCFullYear()}.${pad(now.getUTCMonth() + 1)}.${pad(
-      now.getUTCDate()
+      now.getUTCDate(),
     )}"]\n` +
     `[Time "${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(
-      now.getUTCSeconds()
+      now.getUTCSeconds(),
     )}"]\n`
   );
 }
 
 function getLastFilename(msg) {
   let tpsDir = path.join(
-    __dirname,
-    "data",
-    msg.channelId || msg.channel.id,
-    "tps"
+    paths.channelDir(msg.channelId || msg.channel.id),
+    "tps",
   );
   if (!fs.existsSync(tpsDir)) {
     return false;
@@ -80,10 +79,10 @@ function getLastFilename(msg) {
 function createTimer(timer, channelId) {
   const { type, timestamp } = timer;
   try {
-    const timersDir = path.join(__dirname, "data", channelId, "timers");
+    const timersDir = path.join(paths.channelDir(channelId), "timers");
     const timerPath = path.join(
       timersDir,
-      type === "reminder" ? `${type}.${timestamp}.json` : `${type}.json`
+      type === "reminder" ? `${type}.${timestamp}.json` : `${type}.json`,
     );
     fs.mkdirSync(timersDir, { recursive: true });
     fs.writeFileSync(timerPath, JSON.stringify(timer));
@@ -94,7 +93,7 @@ function createTimer(timer, channelId) {
 }
 
 function clearTimer(type, channelId, timestamp) {
-  const timerDir = path.join(__dirname, "data", channelId, "timers");
+  const timerDir = path.join(paths.channelDir(channelId), "timers");
   let timerId;
   let filePath;
   switch (type) {
@@ -196,7 +195,7 @@ module.exports = {
     if (typeof cmd !== "string") return null;
     cmd = cmd.trim();
     const match = cmd.match(
-      /^(\d)?([CcSs])?([a-hA-H])([1-8])(([<>+-])([1-8]+)?\*?)?['"’”?!]*/i
+      /^(\d)?([CcSs])?([a-hA-H])([1-8])(([<>+-])([1-8]+)?\*?)?['"’”?!]*/i,
     );
     if (!match) return null;
     const ply = match[0];
@@ -233,7 +232,7 @@ module.exports = {
       return module.exports.sendMessage(
         msg,
         "You are not the active player.",
-        true
+        true,
       );
     }
 
@@ -250,7 +249,7 @@ module.exports = {
       canvas = module.exports.drawBoard(
         gameData,
         module.exports.getTheme(msg),
-        ply
+        ply,
       );
     } catch (err) {
       if (!/^Invalid|stones remaining$/.test(err.message)) {
@@ -275,7 +274,7 @@ module.exports = {
         gameData,
         canvas,
         ply,
-        comments
+        comments,
       );
       await module.exports.sendPngToDiscord(msg, canvas, message);
 
@@ -303,7 +302,7 @@ module.exports = {
           module.exports.formatComments(comments) +
           `\nHere's a link to the completed game:\nID: [${
             gameData.gameId
-          }](${module.exports.getLink(gameData.gameId)})`
+          }](${module.exports.getLink(gameData.gameId)})`,
       );
       await module.exports.pinMessage(finalMessage);
       module.exports.clearInactiveTimer(msg);
@@ -314,7 +313,7 @@ module.exports = {
 
   getPlies(gameId) {
     let ptn;
-    let filePath = path.join(__dirname, "ptn", `${gameId}.ptn`);
+    let filePath = paths.ptnFile(gameId);
     try {
       ptn = fs.readFileSync(filePath, "utf8");
     } catch (err) {
@@ -331,16 +330,12 @@ module.exports = {
 
   getLink(gameId) {
     return `<https://ptn.ninja/${compressToEncodedURIComponent(
-      module.exports.getPlies(gameId)
+      module.exports.getPlies(gameId),
     )}>`;
   },
 
   getGameData(msg) {
-    const channelDir = path.join(
-      __dirname,
-      "data",
-      msg.channelId || msg.channel.id
-    );
+    const channelDir = paths.channelDir(msg.channelId || msg.channel.id);
     const metaDir = path.join(channelDir, "meta");
     const tpsDir = path.join(channelDir, "tps");
     let data;
@@ -348,7 +343,7 @@ module.exports = {
     try {
       // Get meta info
       data = JSON.parse(
-        fs.readFileSync(path.join(metaDir, "game.json"), "utf8")
+        fs.readFileSync(path.join(metaDir, "game.json"), "utf8"),
       );
 
       // Get the latest board state
@@ -366,11 +361,7 @@ module.exports = {
   },
 
   saveGameData(msg, { gameData, tps, ply }) {
-    const channelDir = path.join(
-      __dirname,
-      "data",
-      msg.channelId || msg.channel.id
-    );
+    const channelDir = paths.channelDir(msg.channelId || msg.channel.id);
     const metaDir = path.join(channelDir, "meta");
     const tpsDir = path.join(channelDir, "tps");
 
@@ -380,7 +371,7 @@ module.exports = {
         fs.mkdirSync(metaDir, { recursive: true });
         fs.writeFileSync(
           path.join(metaDir, "game.json"),
-          JSON.stringify(gameData)
+          JSON.stringify(gameData),
         );
       } catch (err) {
         console.error(err);
@@ -405,11 +396,9 @@ module.exports = {
 
   clearDrawOffer(msg) {
     const metaPath = path.join(
-      __dirname,
-      "data",
-      msg.channelId || msg.channel.id,
+      paths.channelDir(msg.channelId || msg.channel.id),
       "meta",
-      "game.json"
+      "game.json",
     );
     try {
       if (!fs.existsSync(metaPath)) {
@@ -444,8 +433,8 @@ module.exports = {
       (previous.hlPieces
         ? "pieces"
         : previous.hlSquares === false
-        ? "none"
-        : "squares");
+          ? "none"
+          : "squares");
     if (highlight === "pieces") {
       prefs.hlPieces = true;
     } else if (highlight === "none") {
@@ -481,10 +470,8 @@ module.exports = {
 
   getTheme(msg) {
     const metaDir = path.join(
-      __dirname,
-      "data",
-      msg.channelId || msg.channel.id,
-      "meta"
+      paths.channelDir(msg.channelId || msg.channel.id),
+      "meta",
     );
     try {
       return (
@@ -500,10 +487,8 @@ module.exports = {
 
   setTheme(msg, theme) {
     const metaDir = path.join(
-      __dirname,
-      "data",
-      msg.channelId || msg.channel.id,
-      "meta"
+      paths.channelDir(msg.channelId || msg.channel.id),
+      "meta",
     );
     try {
       if (typeof theme !== "string") {
@@ -520,7 +505,7 @@ module.exports = {
       module.exports.sendMessage(
         msg,
         "Something went wrong when I tried to save the theme.",
-        true
+        true,
       );
       console.error(err);
       return false;
@@ -536,7 +521,7 @@ module.exports = {
           String(c)
             .split("\n")
             .map((line) => "> " + line)
-            .join("\n")
+            .join("\n"),
         )
         .join("\n")
     );
@@ -587,7 +572,7 @@ module.exports = {
     try {
       fs.unlinkSync(getLastFilename(msg));
       if (gameData.gameId) {
-        let filePath = path.join(__dirname, "ptn", `${gameData.gameId}.ptn`);
+        let filePath = paths.ptnFile(gameData.gameId);
         let data = fs.readFileSync(filePath, "utf8");
         data = data.replace(/\s+$/, "");
         while (data.endsWith("}")) {
@@ -611,7 +596,7 @@ module.exports = {
       .setName(
         inProgress
           ? msg.channel.name.replace("-vs-", "-🆚-")
-          : msg.channel.name.replace("-🆚-", "-vs-")
+          : msg.channel.name.replace("-🆚-", "-vs-"),
       )
       .catch((err) => console.error(err));
   },
@@ -619,23 +604,21 @@ module.exports = {
   isGameChannel(msg) {
     return fs.existsSync(
       path.join(
-        __dirname,
-        "data",
-        msg.channelId || msg.channel.id,
+        paths.channelDir(msg.channelId || msg.channel.id),
         "meta",
-        "game.json"
-      )
+        "game.json",
+      ),
     );
   },
 
   isGameOngoing(msg) {
     return fs.existsSync(
-      path.join(__dirname, "data", msg.channelId || msg.channel.id, "tps")
+      path.join(paths.channelDir(msg.channelId || msg.channel.id), "tps"),
     );
   },
 
   cleanupFiles(channelId, channelDeleted = false) {
-    const channelDir = path.join(__dirname, "data", channelId);
+    const channelDir = paths.channelDir(channelId);
     try {
       if (channelDeleted) {
         fs.rmSync(channelDir, { recursive: true, force: true });
@@ -667,7 +650,7 @@ module.exports = {
   },
 
   createPtnFile(gameData) {
-    const ptnDir = path.join(__dirname, "ptn");
+    const ptnDir = path.join(paths.getRoot(), "ptn");
     try {
       fs.mkdirSync(ptnDir, { recursive: true });
     } catch (err) {
@@ -710,7 +693,7 @@ module.exports = {
       return false;
     }
     try {
-      fs.unlinkSync(path.join(__dirname, "ptn", `${gameData.gameId}.ptn`));
+      fs.unlinkSync(paths.ptnFile(gameData.gameId));
     } catch (err) {
       console.error(err);
     }
@@ -718,7 +701,7 @@ module.exports = {
   },
 
   addPlyToPtnFile(gameId, ply, comments = []) {
-    const filePath = path.join(__dirname, "ptn", `${gameId}.ptn`);
+    const filePath = paths.ptnFile(gameId);
     try {
       let data = fs.readFileSync(filePath, "utf8");
       data += " " + ply;
@@ -732,8 +715,8 @@ module.exports = {
   },
 
   addToHistoryFile({ gameId, player1, player2, komi, opening, result }) {
-    let historyFilename = path.join(__dirname, "results.db");
-    let ptnFilename = path.join(__dirname, "ptn", `${gameId}.ptn`);
+    let historyFilename = paths.resultsFile();
+    let ptnFilename = paths.ptnFile(gameId);
     let resultString = `${gameId}, ${player1}, ${player2}, ${komi}, ${opening}, ${result}\n`;
     try {
       fs.appendFileSync(historyFilename, resultString);
@@ -758,7 +741,7 @@ module.exports = {
       if (isNaN(page) || page < 1) {
         return;
       }
-      let filename = path.join(__dirname, "results.db");
+      let filename = paths.resultsFile();
       let gamesPerPage = 10;
       let history = fs.readFileSync(filename, "utf8");
       let historyArray = history.split("\n");
@@ -774,7 +757,7 @@ module.exports = {
       historyArray = historyArray.reverse();
       historyArray = historyArray.slice(
         (page - 1) * gamesPerPage,
-        page * gamesPerPage
+        page * gamesPerPage,
       );
       history =
         `Page ${page} of ${numPages}\n\n${header}\n` + historyArray.join("\n");
@@ -794,21 +777,21 @@ module.exports = {
       return module.exports.sendMessage(
         msg,
         "There is an ongoing game in this channel! If you're sure you about this, please use `/end` first, then try again.",
-        true
+        true,
       );
     } else {
       if (!module.exports.isGameChannel(msg)) {
         return module.exports.sendMessage(
           msg,
           "I can't delete this channel.",
-          true
+          true,
         );
       } else {
         try {
           await module.exports.sendMessage(
             msg,
             "Deleting channel. Please be patient, as this sometimes takes a while.",
-            true
+            true,
           );
           return channel.delete();
         } catch (err) {
@@ -816,7 +799,7 @@ module.exports = {
           return module.exports.sendMessage(
             msg,
             "Sorry, I wasn't able to delete the channel; something went wrong.",
-            true
+            true,
           );
         }
       }
@@ -842,7 +825,7 @@ module.exports = {
           module.exports.handleDelete,
           delay,
           { channel },
-          playerId
+          playerId,
         );
         break;
       case "inactive":
@@ -871,7 +854,7 @@ module.exports = {
           module.exports.sendMessage(
             { channel },
             getInactiveMessage(playerId, seed, index),
-            true
+            true,
           );
           if (!interval) {
             interval = DELETE_TIMER_MS;
@@ -880,7 +863,7 @@ module.exports = {
           index = (index + 1) % INACTIVE_MESSAGES.length;
           createTimer(
             { type, timestamp, playerId, interval, seed, index },
-            channelId
+            channelId,
           );
         }, delay);
         break;
@@ -889,7 +872,7 @@ module.exports = {
           module.exports.sendMessage(
             { channel },
             `Hey <@${playerId}>, you wanted me to remind you about this channel.`,
-            true
+            true,
           );
           clearTimer(type, channelId, timestamp);
         }, delay);
@@ -902,7 +885,7 @@ module.exports = {
     const delay = DELETE_TIMER_MS;
     const timestamp = Math.round((new Date().getTime() + delay) / 1e3);
     await msg.channel.send(
-      `This channel will self-destruct <t:${timestamp}:R> unless a new game is started (e.g. via \`/rematch\`).`
+      `This channel will self-destruct <t:${timestamp}:R> unless a new game is started (e.g. via \`/rematch\`).`,
     );
     createTimer(
       {
@@ -910,7 +893,7 @@ module.exports = {
         timestamp,
         playerId: msg.author ? msg.author.id : msg.member.id,
       },
-      msg.channelId || msg.channel.id
+      msg.channelId || msg.channel.id,
     );
   },
 
@@ -932,7 +915,7 @@ module.exports = {
         playerId: gameData[`player${canvas.player}Id`],
         interval,
       },
-      msg.channelId || msg.channel.id
+      msg.channelId || msg.channel.id,
     );
   },
 
@@ -944,7 +927,7 @@ module.exports = {
     const timestamp = Math.round((new Date().getTime() + delay) / 1e3);
     await module.exports.sendMessage(
       msg,
-      `OK, I will ping you in this channel <t:${timestamp}:R>.`
+      `OK, I will ping you in this channel <t:${timestamp}:R>.`,
     );
     createTimer(
       {
@@ -952,7 +935,7 @@ module.exports = {
         timestamp,
         playerId: msg.author ? msg.author.id : msg.member.id,
       },
-      msg.channelId || msg.channel.id
+      msg.channelId || msg.channel.id,
     );
   },
 
@@ -965,7 +948,7 @@ module.exports = {
         new Discord.AttachmentBuilder(canvas.toBuffer(), {
           name: canvas.filename,
           description: `${canvas.id} ${canvas.komi}`,
-        })
+        }),
       );
     }
 

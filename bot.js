@@ -2,6 +2,7 @@ const Discord = require("discord.js");
 const fs = require("fs");
 const path = require("path");
 const auth = require("./auth.json");
+const { getRoot } = require("./paths");
 
 const {
   cleanupFiles,
@@ -34,7 +35,7 @@ for (const file of commandFiles) {
     client.commands.set(command.data.name, command);
   } else {
     console.log(
-      `[WARNING] The command at ${filePath} is missing a required "data" or "execute" property.`
+      `[WARNING] The command at ${filePath} is missing a required "data" or "execute" property.`,
     );
   }
 }
@@ -45,7 +46,7 @@ client.on(Discord.Events.ClientReady, () => {
   console.log(`Logged in as ${client.user.tag}!`);
 
   // Restore timers
-  const channelsDir = path.join(__dirname, "data");
+  const channelsDir = path.join(getRoot(), "data");
   if (!fs.existsSync(channelsDir)) {
     fs.mkdirSync(channelsDir);
     return;
@@ -79,7 +80,7 @@ client.on(Discord.Events.InteractionCreate, async (interaction) => {
       return interaction.respond(
         themeIDs
           .filter((choice) => choice.startsWith(focusedValue))
-          .map((choice) => ({ name: choice, value: choice }))
+          .map((choice) => ({ name: choice, value: choice })),
       );
     }
   } else if (interaction.isChatInputCommand()) {
@@ -89,7 +90,7 @@ client.on(Discord.Events.InteractionCreate, async (interaction) => {
 
     if (!command) {
       console.error(
-        `No command matching ${interaction.commandName} was found.`
+        `No command matching ${interaction.commandName} was found.`,
       );
       return;
     }
