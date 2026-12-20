@@ -479,6 +479,19 @@ module.exports = {
     return prefs;
   },
 
+  // The image is named for the last ply played in the position shown, as
+  // <number><w|b>.png. With `ply`, gameData is the position before that move,
+  // so it is the mover's own number and colour. Without, gameData is the
+  // position to play from: after black's turn, white's move N was last; after
+  // white's, black's move N-1. A position with no ply before it is 0w.
+  boardImageName(gameData, hasPly) {
+    const number = Number(gameData.moveNumber) || 0;
+    const black = gameData.turnMarker === "2";
+    if (hasPly) return `${number || 0}${black ? "b" : "w"}.png`;
+    if (black) return number > 0 ? `${number}w.png` : "0w.png";
+    return number > 1 ? `${number - 1}b.png` : "0w.png";
+  },
+
   drawBoard(gameData, theme, ply) {
     let moveNumber = gameData.moveNumber;
     if (!ply && gameData.hl && gameData.turnMarker === "1") {
@@ -496,9 +509,7 @@ module.exports = {
       options.ply = ply;
     }
     let canvas = TPStoCanvas(options);
-    canvas.filename = `${moveNumber || 0}${
-      gameData.turnMarker === "2" ? "b" : "w"
-    }.png`;
+    canvas.filename = module.exports.boardImageName(gameData, !!ply);
     canvas.komi = gameData.komi;
     canvas.blind = gameData.blind;
     return canvas;

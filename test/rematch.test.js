@@ -78,7 +78,7 @@ test("a rematch of a game started from a custom TPS posts the same first board",
   );
   const thread = home.createdThreads[0];
   const start = thread.sent[0];
-  assert.strictEqual(start.files[0].name, "3w.png");
+  assert.strictEqual(start.files[0].name, "2b.png");
   await resign.execute(h.interaction(thread, ann()));
   const ix = h.interaction(thread, ann());
   await rematch.execute(ix);

@@ -372,6 +372,7 @@ async function startGame(msg, opponent, params = {}) {
   if (tpsParsed) {
     gameData.initialTPS = tps;
     gameData.moveNumber = Number(tpsParsed.linenum);
+    gameData.turnMarker = String(tpsParsed.player);
   }
 
   let destination = msg;

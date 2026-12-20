@@ -63,7 +63,9 @@ module.exports = {
     // The move number is not stored with the game: a game started from a TPS
     // begins at that position's number, as /tak computes it.
     if (gameData.initialTPS) {
-      gameData.moveNumber = Number(parseTPS(gameData.initialTPS).linenum);
+      const parsed = parseTPS(gameData.initialTPS);
+      gameData.moveNumber = Number(parsed.linenum);
+      gameData.turnMarker = String(parsed.player);
     }
 
     let canvas;
