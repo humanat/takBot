@@ -130,6 +130,7 @@ module.exports = {
         .addChoices(
           { name: "Swap", value: "swap" },
           { name: "No Swap", value: "no-swap" },
+          { name: "No-Edge Swap", value: "no-edge swap" },
           { name: "Double Black Stack", value: "double black stack" },
         ),
     )
@@ -319,6 +320,7 @@ async function startGame(msg, opponent, params = {}) {
   if (
     opening != "swap" &&
     opening != "no-swap" &&
+    opening != "no-edge swap" &&
     opening != "double black stack"
   ) {
     return sendMessage(msg, "Invalid opening.", true);

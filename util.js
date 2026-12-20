@@ -258,7 +258,23 @@ module.exports = {
 
     let canvas;
     try {
-      ply = new Ply(ply.replace("’", "'").replace("”", '"')).toString();
+      ply = new Ply(ply.replace("’", "'").replace("”", '"'));
+      // In the No-Edge Swap opening, Player 1 can't place the opponent's
+      // first flat on an edge of the board
+      if (
+        gameData.opening === "no-edge swap" &&
+        (gameData.moveNumber || 1) === 1 &&
+        (gameData.turnMarker || "1") === "1" &&
+        !ply.movement &&
+        [ply.x, ply.y].some((i) => i === 0 || i === gameData.size - 1)
+      ) {
+        return module.exports.sendMessage(
+          msg,
+          "Invalid move: in this opening, the first flat can't go on an edge.",
+          true,
+        );
+      }
+      ply = ply.toString();
       canvas = module.exports.drawBoard(
         gameData,
         module.exports.getTheme(msg),
@@ -499,6 +515,9 @@ module.exports = {
     }
     let options = {
       ...gameData,
+      // The renderer knows a no-edge swap only as a swap; handleMove holds
+      // the first move to its rule
+      opening: gameData.opening === "no-edge swap" ? "swap" : gameData.opening,
       moveNumber,
       theme,
       bgAlpha: 0,
