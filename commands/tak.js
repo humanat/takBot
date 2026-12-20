@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require("discord.js");
+const { emitGameChanged } = require("../events");
 const { parseTPS, parseTheme } = require("../TPS-Ninja/src");
 const {
   clearDeleteTimer,
@@ -369,6 +370,7 @@ async function startGame(msg, opponent, params = {}) {
   if (params.theme) {
     setTheme(destination, theme);
   }
+  emitGameChanged(destination.channel.id, "start", gameData.gameId);
   const message = getTurnMessage(gameData, canvas);
   sendPngToDiscord(destination, canvas, message);
 

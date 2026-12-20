@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require("discord.js");
+const { emitGameChanged } = require("../events");
 const {
   clearDrawOffer,
   clearInactiveTimer,
@@ -32,7 +33,7 @@ module.exports = {
       return sendMessage(
         interaction,
         "The game is over, but you can start a new game using the `tps` option to resume from the last position!",
-        true
+        true,
       );
     }
 
@@ -49,13 +50,14 @@ module.exports = {
       return sendMessage(
         interaction,
         "You cannot undo your opponent's move.",
-        true
+        true,
       );
     }
 
     deleteLastTurn(interaction, gameData);
     clearDrawOffer(interaction);
     gameData = getGameData(interaction);
+    emitGameChanged(interaction.channel.id, "undo", gameData.gameId);
     const canvas = drawBoard(gameData, getTheme(interaction));
     const message = "Undo complete!\n" + getTurnMessage(gameData, canvas);
 

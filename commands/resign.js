@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require("discord.js");
+const { emitGameChanged } = require("../events");
 const {
   addPlyToPtnFile,
   addToHistoryFile,
@@ -23,7 +24,7 @@ module.exports = {
       return sendMessage(
         interaction,
         "There is no ongoing game in this channel.",
-        true
+        true,
       );
     }
 
@@ -49,11 +50,12 @@ module.exports = {
         result: result,
       });
     }
+    emitGameChanged(interaction.channel.id, "end", gameData.gameId);
     const finalMessage = await sendMessage(
       interaction,
       `GG <@${nextPlayer}>! Game Ended ${result}\nHere's a link to the completed game:\nID: [${
         gameData.gameId
-      }](${getLink(gameData.gameId)})`
+      }](${getLink(gameData.gameId)})`,
     );
     clearInactiveTimer(interaction);
     setDeleteTimer(interaction);

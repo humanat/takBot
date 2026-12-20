@@ -6,6 +6,7 @@ const { compressToEncodedURIComponent } = require("lz-string");
 const { TPStoCanvas, parseTPS } = require("./TPS-Ninja/src");
 const { Ply } = require("./TPS-Ninja/src/Ply");
 const paths = require("./paths");
+const { emitGameChanged } = require("./events");
 
 // Constants
 const DELETE_TIMER_MS = 864e5;
@@ -287,6 +288,7 @@ module.exports = {
     if (!canvas.isGameEnd) {
       // Game is still in progress
       module.exports.saveGameData(msg, { tps: canvas.id, ply });
+      emitGameChanged(msg.channelId || msg.channel.id, "move", gameData.gameId);
       const message = module.exports.getTurnMessage(
         gameData,
         canvas,
@@ -316,6 +318,7 @@ module.exports = {
           result: result,
         });
       }
+      emitGameChanged(msg.channelId || msg.channel.id, "end", gameData.gameId);
       const echoPly = module.exports.formatPlyForEcho(gameData, canvas, ply);
       const finalMessage = await module.exports.sendPngToDiscord(
         msg,
@@ -787,6 +790,19 @@ module.exports = {
       return history;
     } catch (err) {
       console.error(err);
+    }
+  },
+
+  // A Discord channel or thread was deleted: forget its game files.
+  removeChannelFolder(channel) {
+    const gameData = module.exports.getGameData({ channel });
+    const isOngoing = module.exports.isGameOngoing({ channel });
+    if (gameData) {
+      module.exports.cleanupFiles(channel.id, true);
+      if (isOngoing) {
+        module.exports.deletePtnFile(gameData);
+      }
+      emitGameChanged(channel.id, "channelDeleted", gameData.gameId);
     }
   },
 

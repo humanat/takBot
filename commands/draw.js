@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require("discord.js");
+const { emitGameChanged } = require("../events");
 const {
   addToHistoryFile,
   cleanupFiles,
@@ -29,7 +30,7 @@ module.exports = {
       return sendMessage(
         interaction,
         "There is no ongoing game in this channel.",
-        true
+        true,
       );
     }
 
@@ -50,11 +51,15 @@ module.exports = {
     // so the draw takes effect immediately.
     const isSelfPlay = gameData.player1Id === gameData.player2Id;
 
-    if (!isSelfPlay && offerIsValid && offer.playerId === interaction.member.id) {
+    if (
+      !isSelfPlay &&
+      offerIsValid &&
+      offer.playerId === interaction.member.id
+    ) {
       return sendMessage(
         interaction,
         "You've already offered a draw. Waiting for your opponent to accept with `/draw`.",
-        true
+        true,
       );
     }
 
@@ -72,11 +77,12 @@ module.exports = {
           result: result,
         });
       }
+      emitGameChanged(interaction.channel.id, "end", gameData.gameId);
       const finalMessage = await sendMessage(
         interaction,
         `Draw accepted! Game Ended ${result}\nHere's a link to the completed game:\nID: [${
           gameData.gameId
-        }](${getLink(gameData.gameId)})`
+        }](${getLink(gameData.gameId)})`,
       );
       clearInactiveTimer(interaction);
       setDeleteTimer(interaction);
@@ -90,10 +96,11 @@ module.exports = {
       tps: gameData.tps,
     };
     saveGameData(interaction, { gameData });
+    emitGameChanged(interaction.channel.id, "drawOffer", gameData.gameId);
 
     return sendMessage(
       interaction,
-      `<@${interaction.member.id}> offers a draw. <@${opponentId}>, use \`/draw\` to accept.`
+      `<@${interaction.member.id}> offers a draw. <@${opponentId}>, use \`/draw\` to accept.`,
     );
   },
 };

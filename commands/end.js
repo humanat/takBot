@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require("discord.js");
+const { emitGameChanged } = require("../events");
 const {
   cleanupFiles,
   clearInactiveTimer,
@@ -21,7 +22,7 @@ module.exports = {
       return sendMessage(
         interaction,
         "There is no ongoing game in this channel.",
-        true
+        true,
       );
     }
 
@@ -31,7 +32,7 @@ module.exports = {
       return sendMessage(
         interaction,
         "Only the previous players may end the game.",
-        true
+        true,
       );
     }
 
@@ -42,6 +43,7 @@ module.exports = {
     }
     cleanupFiles(interaction.channel.id);
     deletePtnFile(gameData);
+    emitGameChanged(interaction.channel.id, "cancel", gameData.gameId);
     await sendMessage(interaction, message);
     clearInactiveTimer(interaction);
     setDeleteTimer(interaction);

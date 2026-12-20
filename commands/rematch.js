@@ -1,4 +1,5 @@
 const { SlashCommandBuilder } = require("discord.js");
+const { emitGameChanged } = require("../events");
 const {
   clearDeleteTimer,
   createPtnFile,
@@ -23,19 +24,19 @@ module.exports = {
       return sendMessage(
         interaction,
         "I couldn't find a previous game in this channel.",
-        true
+        true,
       );
     } else if (gameData.tps) {
       return sendMessage(
         interaction,
         "There's still a game in progress!",
-        true
+        true,
       );
     } else if (!isPlayer(interaction.member.id, gameData)) {
       return sendMessage(
         interaction,
         "Only the previous players can rematch.",
-        true
+        true,
       );
     }
 
@@ -61,18 +62,19 @@ module.exports = {
     try {
       canvas = drawBoard(
         { ...gameData, tps: gameData.initialTPS || gameData.size },
-        getTheme(interaction)
+        getTheme(interaction),
       );
     } catch (err) {
       console.error(err);
       return sendMessage(
         interaction,
         "Something went wrong when I tried to draw the board.",
-        true
+        true,
       );
     }
 
     saveGameData(interaction, { tps: canvas.id, gameData });
+    emitGameChanged(interaction.channel.id, "rematch", gameData.gameId);
     const message = getTurnMessage(gameData, canvas);
     sendPngToDiscord(interaction, canvas, message);
 

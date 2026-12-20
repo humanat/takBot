@@ -5,12 +5,9 @@ const auth = require("./auth.json");
 const { getRoot } = require("./paths");
 
 const {
-  cleanupFiles,
   createClient,
-  deletePtnFile,
-  getGameData,
   handleMove,
-  isGameOngoing,
+  removeChannelFolder,
   sendMessage,
   setTimer,
   validPly,
@@ -125,17 +122,6 @@ client.on(Discord.Events.MessageCreate, (msg) => {
     return handleMove(msg, message);
   }
 });
-
-const removeChannelFolder = function (channel) {
-  const gameData = getGameData({ channel });
-  const isOngoing = isGameOngoing({ channel });
-  if (gameData) {
-    cleanupFiles(channel.id, true);
-    if (isOngoing) {
-      deletePtnFile(gameData);
-    }
-  }
-};
 
 client.on(Discord.Events.ChannelDelete, removeChannelFolder);
 client.on(Discord.Events.ThreadDelete, removeChannelFolder);
