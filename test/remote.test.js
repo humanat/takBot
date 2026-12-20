@@ -83,7 +83,6 @@ test("a remote move's comments reach the PTN", async (t) => {
 
 test("undo, draw and resign run from a remote message", async (t) => {
   const { channel } = setup(t);
-  t.mock.method(console, "error", () => {}); // known draw.js logging bug
   await h.play(channel, ["a1"]);
 
   const remote = (member) => createRemoteMessage({ channel, member });

@@ -9,6 +9,8 @@ const paths = require("./paths");
 const { emitGameChanged } = require("./events");
 
 // Constants
+// Board position fields getGameData derives from the tps files; never stored.
+const DERIVED_GAME_FIELDS = ["tps", "hl", "turnMarker", "moveNumber"];
 const DELETE_TIMER_MS = 864e5;
 // When the bot restarts and finds an inactive reminder that came due while it
 // was offline, wait this base delay (plus a random stagger) before firing,
@@ -391,20 +393,26 @@ module.exports = {
     const metaDir = path.join(channelDir, "meta");
     const tpsDir = path.join(channelDir, "tps");
 
-    // Meta data
+    // Meta data. The board position (tps, hl, turnMarker, moveNumber) is
+    // derived by getGameData from the tps files, so it never goes in here: a
+    // stale copy would outlive the tps files and make a finished game look
+    // like it was still in progress.
     if (gameData) {
       try {
+        const stored = { ...gameData };
+        for (const key of DERIVED_GAME_FIELDS) delete stored[key];
         fs.mkdirSync(metaDir, { recursive: true });
         fs.writeFileSync(
           path.join(metaDir, "game.json"),
-          JSON.stringify(gameData),
+          JSON.stringify(stored),
         );
       } catch (err) {
         console.error(err);
       }
     }
 
-    // Board state
+    // Board state: only when there is one to save (a draw offer has none)
+    if (tps === undefined) return;
     let filename = Date.now() + crypto.randomBytes(2).toString("hex");
     while (filename.length < 19) {
       filename = "0" + filename;

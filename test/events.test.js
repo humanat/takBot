@@ -27,8 +27,6 @@ const kinds = (seen) => seen.map((e) => e.kind);
 
 test("each action announces itself once", async (t) => {
   h.useTempRoot(t);
-  // A draw offer logs a known TypeError (see draw.test.js).
-  t.mock.method(console, "error", () => {});
   const seen = collect(t);
   const home = h.fakeChannel("500", "tak-challenges");
   const out = await runRemote(

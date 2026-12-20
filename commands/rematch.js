@@ -7,6 +7,7 @@ const {
   getGameData,
   getTheme,
   getTurnMessage,
+  isGameOngoing,
   isPlayer,
   saveGameData,
   sendMessage,
@@ -26,7 +27,7 @@ module.exports = {
         "I couldn't find a previous game in this channel.",
         true,
       );
-    } else if (gameData.tps) {
+    } else if (isGameOngoing(interaction)) {
       return sendMessage(
         interaction,
         "There's still a game in progress!",
