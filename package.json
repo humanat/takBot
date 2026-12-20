@@ -7,6 +7,8 @@
   "scripts": {
     "bot": "node bot",
     "test": "node --test test/*.test.js",
-    "deploy": "node deploy-commands"
+    "deploy": "node deploy-commands",
+    "deploy:staging": "scripts/deploy.sh staging",
+    "deploy:prod": "scripts/deploy.sh prod"
   }
 }
