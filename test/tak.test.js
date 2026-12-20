@@ -92,7 +92,6 @@ test("/tak refuses bad options with a private reply", async (t) => {
   for (const [values, reply] of cases) {
     const home = h.fakeChannel("500", "tak-challenges");
     const ix = slash(home, values);
-    ix.options = h.options({ opponent: bob(), ...values });
     await tak.execute(ix, client);
     assert.deepStrictEqual(ix.replies, [{ content: reply, ephemeral: true }]);
     assert.strictEqual(home.createdThreads.length, 0);
@@ -125,4 +124,23 @@ test("/tak in a finished game's channel reuses the channel", async (t) => {
   assert.strictEqual(game.player1Id, "222");
   assert.notStrictEqual(game.gameId, first.gameId);
   assert.match(ix.replies[0].content, /^Your turn 1, <@222>\./);
+});
+
+test("/tak says so privately when the thread can't be made, and leaves nothing", async (t) => {
+  h.useTempRoot(t);
+  t.mock.method(console, "error", () => {});
+  const home = h.fakeChannel("500", "tak-challenges");
+  home.threads.create = () => {
+    throw new Error("no threads");
+  };
+  const ix = slash(home, {});
+  await tak.execute(ix, client);
+  assert.deepStrictEqual(ix.replies, [
+    { content: "I wasn't able to create a new channel.", ephemeral: true },
+  ]);
+  assert.deepStrictEqual(fs.readdirSync(path.join(paths.getRoot(), "ptn")), []);
+  assert.deepStrictEqual(
+    fs.readdirSync(path.join(paths.getRoot(), "data")),
+    [],
+  );
 });

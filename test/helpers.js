@@ -41,6 +41,9 @@ function fakeChannel(id, name = "") {
               content: content.content,
               files: content.files || [],
               pinned: false,
+              ...(content.allowedMentions && {
+                allowedMentions: content.allowedMentions,
+              }),
             };
       channel.sent.push(entry);
       return {

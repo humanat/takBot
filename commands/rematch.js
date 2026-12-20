@@ -80,5 +80,12 @@ module.exports = {
 
     clearDeleteTimer(interaction);
     setInactiveTimer(interaction, gameData, canvas);
+
+    if (interaction.isRemote) {
+      interaction.result = {
+        gameId: gameData.gameId,
+        channelId: interaction.channel.id,
+      };
+    }
   },
 };

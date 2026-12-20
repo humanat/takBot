@@ -18,6 +18,50 @@ const {
   setTheme,
 } = require("../util");
 
+const BOT_OPPONENT_MESSAGE =
+  "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!";
+
+// What the slash command's choices and limits guarantee, for callers that
+// don't pass through them. Each is accepted when not given (null/undefined).
+const isInt = (n) => Number.isInteger(n);
+const isBool = (b) => typeof b === "boolean";
+const oneOf =
+  (...values) =>
+  (v) =>
+    values.includes(v);
+const atLeast = (min) => (n) => isInt(n) && n >= min;
+const PARAM_CHECKS = [
+  [
+    "inactive-interval",
+    "inactiveInterval",
+    oneOf(864e5, 1728e5, 2592e5, 6048e5, -1),
+  ],
+  ["caps", "caps", atLeast(0)],
+  ["flats", "flats", atLeast(3)],
+  ["caps1", "caps1", atLeast(0)],
+  ["flats1", "flats1", atLeast(3)],
+  ["caps2", "caps2", atLeast(0)],
+  ["flats2", "flats2", atLeast(3)],
+  ["color", "color", oneOf("white", "black")],
+  ["highlight", "highlight", oneOf("squares", "pieces", "none")],
+  ["flat-counts", "flatCounts", isBool],
+  ["stack-counts", "stackCounts", isBool],
+  ["road-connections", "showRoads", isBool],
+  ["allow-links", "allowLinks", isBool],
+  ["blind", "blind", isBool],
+];
+
+// The name of the first invalid option in params, if any
+function invalidOption(params) {
+  const komi = params.komi;
+  if (komi != null && !(typeof komi === "number" && isInt(komi * 2))) {
+    return "komi";
+  }
+  for (const [name, key, isValid] of PARAM_CHECKS) {
+    if (params[key] != null && !isValid(params[key])) return name;
+  }
+}
+
 module.exports = {
   data: new SlashCommandBuilder()
     .setName("tak")
@@ -182,11 +226,7 @@ module.exports = {
     } else if (isGameOngoing(interaction)) {
       return sendMessage(interaction, "There's a game in progress!", true);
     } else if (client.user.id === opponent.id) {
-      return sendMessage(
-        interaction,
-        "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!",
-        true,
-      );
+      return sendMessage(interaction, BOT_OPPONENT_MESSAGE, true);
     }
     const color = options.getInteger("color");
     return startGame(interaction, opponent, {
@@ -218,6 +258,15 @@ module.exports = {
 // message) and the opponent, from plain parameters. Absent parameters are
 // the ones not given.
 async function startGame(msg, opponent, params = {}) {
+  // For remote callers: execute checks these first, to keep its reply order.
+  // (Only a remote start refuses any bot: Discord users may challenge other
+  // bots, and execute alone knows takBot's own id.)
+  if (!opponent) {
+    return sendMessage(msg, "Invalid opponent", true);
+  } else if (msg.isRemote && opponent.bot) {
+    return sendMessage(msg, BOT_OPPONENT_MESSAGE, true);
+  }
+  // For remote callers: execute checks first, to keep its reply order.
   if (isGameOngoing(msg)) {
     return sendMessage(msg, "There's a game in progress!", true);
   }
@@ -273,6 +322,11 @@ async function startGame(msg, opponent, params = {}) {
     opening != "double black stack"
   ) {
     return sendMessage(msg, "Invalid opening.", true);
+  }
+
+  const invalid = invalidOption(params);
+  if (invalid) {
+    return sendMessage(msg, `Invalid ${invalid}.`, true);
   }
 
   // Piece counts

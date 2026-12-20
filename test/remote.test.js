@@ -11,6 +11,7 @@ const bob = () => h.fakeMember("222", "Bob");
 const undo = require("../commands/undo");
 const draw = require("../commands/draw");
 const resign = require("../commands/resign");
+const rematch = require("../commands/rematch");
 
 function setup(t, overrides) {
   h.useTempRoot(t);
@@ -120,4 +121,37 @@ test("an action that throws is a rejection, not a crash", async (t) => {
     }, msg),
     { ok: false, error: "Something went wrong." },
   );
+});
+
+test("a remote rematch reports the new game", async (t) => {
+  const { channel, game } = setup(t);
+  await resign.execute(h.interaction(channel, ann()));
+  const out = await runRemote(
+    (m) => rematch.execute(m),
+    createRemoteMessage({ channel, member: ann() }),
+  );
+  const saved = util.getGameData({ channel });
+  assert.deepStrictEqual(out, {
+    ok: true,
+    gameId: saved.gameId,
+    channelId: "900",
+  });
+  assert.notStrictEqual(out.gameId, game.gameId);
+});
+
+test("a remote move pings only the next player, a Discord move uses no allowedMentions", async (t) => {
+  const { channel } = setup(t);
+  await move(channel, ann(), "a1");
+  assert.deepStrictEqual(channel.sent[0].allowedMentions, { users: ["222"] });
+  await h.play(channel, ["b1"]);
+  assert.strictEqual(channel.sent[1].allowedMentions, undefined);
+});
+
+test("a remote move that ends the game says who played it", async (t) => {
+  const { channel } = setup(t, { size: 3 });
+  await h.play(channel, ["a3", "a1", "b1", "b3"]);
+  assert.deepStrictEqual(await move(channel, ann(), "c1"), { ok: true });
+  const end = channel.sent.find((m) => /Game Ended R-0/.test(m.content));
+  assert.ok(end, "the game-end message was sent");
+  assert.ok(end.content.startsWith("<@111> played "), end.content);
 });

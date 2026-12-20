@@ -155,3 +155,31 @@ test("a listener that throws doesn't break the move", async (t) => {
   );
   assert.doesNotThrow(() => emitGameChanged("900", "move", "x"));
 });
+
+test("an async listener that rejects doesn't break the move and is logged", async (t) => {
+  h.useTempRoot(t);
+  const logged = t.mock.method(console, "error", () => {});
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+  const boom = async () => {
+    throw new Error("async listener failed");
+  };
+  gameEvents.on("changed", boom);
+  t.after(() => gameEvents.off("changed", boom));
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await h.play(channel, ["a1"]);
+  // let the rejection settle
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(util.getGameData({ channel }).hl, "a1");
+  assert.strictEqual(channel.sent.length, 1);
+  assert.deepStrictEqual(unhandled, []);
+  assert.strictEqual(logged.mock.callCount(), 1);
+  assert.strictEqual(
+    logged.mock.calls[0].arguments[0].message,
+    "async listener failed",
+  );
+});
