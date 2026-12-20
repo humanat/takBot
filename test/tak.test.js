@@ -1,0 +1,128 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const path = require("path");
+const paths = require("../paths");
+const util = require("../util");
+const h = require("./helpers");
+
+const tak = require("../commands/tak");
+const resign = require("../commands/resign");
+
+const ann = () => h.fakeMember("111", "Ann");
+const bob = () => h.fakeMember("222", "Bob");
+const client = { user: { id: "999" } };
+
+function slash(channel, values, member = ann()) {
+  const ix = h.interaction(channel, member);
+  ix.options = h.options({ opponent: bob(), ...values });
+  return ix;
+}
+
+test("/tak makes a thread, adds both players and posts the first board", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  const ix = slash(home, { color: 1, size: 6, komi: 2 });
+  await tak.execute(ix, client);
+  const thread = home.createdThreads[0];
+  assert.strictEqual(thread.name, "Ann-🆚-Bob");
+  assert.deepStrictEqual(thread.addedMembers, ["111", "222"]);
+  assert.deepStrictEqual(ix.replies, [
+    { content: `<#${thread.id}>`, ephemeral: false },
+  ]);
+  assert.strictEqual(thread.sent.length, 1);
+  assert.match(thread.sent[0].content, /^Your turn 1, <@111>\./);
+  const game = util.getGameData({ channel: thread });
+  assert.strictEqual(game.player1Id, "111");
+  assert.strictEqual(game.player2Id, "222");
+  assert.strictEqual(game.size, 6);
+  assert.strictEqual(game.komi, 2);
+  assert.strictEqual(game.opening, "swap");
+  assert.strictEqual(game.inactiveInterval, 864e5);
+  assert.strictEqual(
+    fs.readdirSync(path.join(paths.getRoot(), "ptn")).length,
+    1,
+  );
+});
+
+test("/tak with color 2 puts the starter second, and takes piece counts and toggles", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  await tak.execute(
+    slash(home, {
+      color: 2,
+      size: 5,
+      caps: 2,
+      flats1: 12,
+      "inactive-interval": -1,
+      "flat-counts": false,
+      "allow-links": false,
+      blind: true,
+      highlight: "pieces",
+    }),
+    client,
+  );
+  const game = util.getGameData({ channel: home.createdThreads[0] });
+  assert.strictEqual(game.player1Id, "222");
+  assert.strictEqual(game.player2Id, "111");
+  assert.strictEqual(game.caps, 2);
+  assert.strictEqual(game.flats1, 12);
+  assert.strictEqual(game.inactiveInterval, -1);
+  assert.strictEqual(game.flatCounts, false);
+  assert.strictEqual(game.allowLinks, false);
+  assert.strictEqual(game.blind, true);
+  assert.strictEqual(game.hlPieces, true);
+});
+
+test("/tak refuses bad options with a private reply", async (t) => {
+  h.useTempRoot(t);
+  // parseTheme logs the JSON error of the bad theme
+  t.mock.method(console, "log", () => {});
+  const cases = [
+    [{ size: 9 }, "Invalid board size."],
+    [{ komi: 5 }, "Invalid komi."],
+    [{ opening: "x" }, "Invalid opening."],
+    [{ theme: "{not json" }, "Invalid theme"],
+    [{ opponent: null }, "Invalid opponent"],
+    [
+      { opponent: { id: "999", displayName: "takBot" } },
+      "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!",
+    ],
+  ];
+  for (const [values, reply] of cases) {
+    const home = h.fakeChannel("500", "tak-challenges");
+    const ix = slash(home, values);
+    ix.options = h.options({ opponent: bob(), ...values });
+    await tak.execute(ix, client);
+    assert.deepStrictEqual(ix.replies, [{ content: reply, ephemeral: true }]);
+    assert.strictEqual(home.createdThreads.length, 0);
+  }
+  assert.deepStrictEqual(fs.readdirSync(path.join(paths.getRoot(), "ptn")), []);
+});
+
+test("/tak is refused while a game is in progress", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  const ix = slash(channel, {});
+  await tak.execute(ix, client);
+  assert.deepStrictEqual(ix.replies, [
+    { content: "There's a game in progress!", ephemeral: true },
+  ]);
+});
+
+test("/tak in a finished game's channel reuses the channel", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const first = h.seedGame(channel);
+  await resign.execute(h.interaction(channel, ann()));
+  const ix = slash(channel, { color: 2, size: 4 });
+  await tak.execute(ix, client);
+  assert.strictEqual(channel.createdThreads.length, 0);
+  assert.strictEqual(channel.name, "Bob-🆚-Ann");
+  const game = util.getGameData({ channel });
+  assert.strictEqual(game.size, 4);
+  assert.strictEqual(game.player1Id, "222");
+  assert.notStrictEqual(game.gameId, first.gameId);
+  assert.match(ix.replies[0].content, /^Your turn 1, <@222>\./);
+});

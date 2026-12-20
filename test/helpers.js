@@ -127,6 +127,20 @@ function interaction(channel, member) {
   };
 }
 
+// The options of a slash command: each getter returns the value given under
+// that option's name, or null when it wasn't given.
+function options(values = {}) {
+  const get = (name) => values[name] ?? null;
+  return {
+    getString: get,
+    getInteger: get,
+    getNumber: get,
+    getBoolean: get,
+    getMember: get,
+    getUser: get,
+  };
+}
+
 // Play the plies in turn order, each by whichever seeded player is to move.
 async function play(channel, plies) {
   for (const ply of plies) {
@@ -167,6 +181,7 @@ module.exports = {
   discordMessage,
   replyingMessage,
   interaction,
+  options,
   play,
   seedGame,
 };
