@@ -10,7 +10,7 @@ Use `/tak @opponent` to start a new game. Options:
 - `caps`, `flats`: Override the stone counts per player
 - `inactive-interval`: Time between inactivity reminders
 - `theme` _(default `discord`):_ Board and piece theme
-- `highlight` _(default `squares`):_ Mark the last move by its `squares` or `pieces`, or `none`
+- `highlight` _(default `squares`):_ Mark the last move by its `squares`, `pieces`, `both` or `none`
 - `flat-counts`, `stack-counts`, `road-connections` _(default `true`):_ Show these on the board
 - `allow-links` _(default `true`):_ Allow requests for ptn.ninja links
 - `blind`: Never show the board

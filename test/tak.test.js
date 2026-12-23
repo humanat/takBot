@@ -199,3 +199,32 @@ test("a rematch's PTN file carries the same piece counts", async (t) => {
     assert.ok(second.includes(line), tag);
   }
 });
+
+test("/tak shows each default beside its option, not among the choices", () => {
+  const { options } = tak.data.toJSON();
+  for (const { name, description, required, choices = [] } of options) {
+    if (!required) assert.match(description, /\(default: .+\)$/, name);
+    for (const choice of choices) {
+      assert.doesNotMatch(choice.name, /default/i, name);
+    }
+  }
+});
+
+test("each highlight is saved as the board draws it, and carries over", () => {
+  const cases = [
+    ["squares", {}],
+    ["pieces", { hlPieces: true }],
+    ["both", { hlPieces: true, hlSquares: true }],
+    ["none", { hlSquares: false }],
+  ];
+  const tps = "x6/x6/x6/x6/x6/1,x5 2 2";
+  const images = new Set();
+  for (const [highlight, prefs] of cases) {
+    assert.deepStrictEqual(util.getBoardPrefs({ highlight }, null), prefs);
+    assert.deepStrictEqual(util.getBoardPrefs({}, prefs), prefs);
+    const board = { ...prefs, size: 6, moveNumber: 2, turnMarker: "2", tps };
+    const canvas = util.drawBoard({ ...board, hl: "a1" }, "discord");
+    images.add(canvas.toDataURL());
+  }
+  assert.strictEqual(images.size, 4);
+});

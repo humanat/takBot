@@ -483,12 +483,18 @@ module.exports = {
     const highlight =
       given.highlight ||
       (previous.hlPieces
-        ? "pieces"
+        ? previous.hlSquares
+          ? "both"
+          : "pieces"
         : previous.hlSquares === false
           ? "none"
           : "squares");
     if (highlight === "pieces") {
       prefs.hlPieces = true;
+    } else if (highlight === "both") {
+      // TPS-Ninja takes hlPieces alone as instead of the squares
+      prefs.hlPieces = true;
+      prefs.hlSquares = true;
     } else if (highlight === "none") {
       prefs.hlSquares = false;
     }
