@@ -101,3 +101,8 @@ test("rejects what it cannot read", () => {
 test("a header with no moves has no plies", () => {
   assert.deepStrictEqual(parsePtn('[Size "5"]\n').plies, []);
 });
+
+test("skips empty comments", () => {
+  const { plies } = parsePtn('[Size "5"] a1 {} { } b2');
+  assert.deepStrictEqual(plies[0].comments, []);
+});

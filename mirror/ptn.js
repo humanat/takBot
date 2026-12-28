@@ -38,8 +38,9 @@ function parsePtn(text) {
   let endingResult = "";
   for (const token of body.match(TOKEN) || []) {
     if (token.length > 1 && token.startsWith("{")) {
-      if (plies.length) {
-        plies[plies.length - 1].comments.push(token.slice(1, -1).trim());
+      const comment = token.slice(1, -1).trim();
+      if (comment && plies.length) {
+        plies[plies.length - 1].comments.push(comment);
       }
     } else if (RESULTS.includes(token)) {
       endingResult = token;
