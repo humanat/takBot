@@ -128,7 +128,7 @@ function findGames(onError) {
       const gameId = JSON.parse(fs.readFileSync(file, "utf8"))?.gameId;
       if (gameId) jobs.push({ channelId, gameId });
     } catch (err) {
-      if (!["ENOENT", "ENOTDIR"].includes(err.code)) onError(err);
+      if (!["ENOENT", "ENOTDIR"].includes(err.code)) onError(err, channelId);
     }
   }
   return jobs;

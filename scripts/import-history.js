@@ -15,15 +15,34 @@ async function main(args) {
   const store = openStore(config);
   const summary = await importHistory({ store, dryRun });
 
-  console.log(dryRun ? "Dry run: nothing was written." : "Done.");
+  const writes = summary.failed.filter(({ write }) => write);
+  const unreadable = summary.failed.filter(({ write }) => !write);
+  if (summary.aborted) {
+    console.log("Stopped early. These counts are of the games tried.");
+  } else {
+    console.log(dryRun ? "Dry run: nothing was written." : "Done.");
+  }
   console.log(`Collection: ${store.collection}`);
   console.log(
     `${dryRun ? "To import" : "Imported"}: ${summary.imported.length}`,
   );
   console.log(`Ongoing, skipped: ${summary.ongoing.length}`);
   console.log(`No result, skipped: ${summary.noResult.length}`);
-  console.log(`Failed: ${summary.failed.length}`);
-  for (const { gameId, reason } of summary.failed) {
+  printFailed("Unreadable files", unreadable);
+  printFailed("Failed writes", writes);
+
+  if (summary.aborted) {
+    console.error(
+      "Writes kept failing, so the import stopped: check the store. " +
+        "Running it again is safe.",
+    );
+  }
+  if (writes.length) process.exitCode = 1;
+}
+
+function printFailed(label, failed) {
+  console.log(`${label}: ${failed.length}`);
+  for (const { gameId, reason } of failed) {
     console.log(`  ${gameId}: ${reason}`);
   }
 }

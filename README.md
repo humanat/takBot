@@ -37,4 +37,4 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 
 `npm test` runs the tests. `npm run test:firestore` runs the Firestore tests against the emulator; it needs Java, and downloads `firebase-tools@13` through npx.
 
-To import the games already recorded, run `npm run import-history -- --dry-run` to see what would be written, then `npm run import-history`. Ongoing games and games with no result are skipped, and files that can't be read are listed. It can be run again.
+To import the games already recorded, run `npm run import-history -- --dry-run` to see what would be written, then `npm run import-history`. Ongoing games and games with no result are skipped, and files that can't be read are listed. It stops after 10 failed writes in a row, and exits 1 if any write failed. It can be run again.

@@ -10,11 +10,15 @@ const { discordFile, readDiscordFile, findGames } = require("./index");
 
 // Between writes, for at most 20 a second
 const WRITE_INTERVAL = 50;
+// This many failed writes in a row, and it's the store that's failing
+const MAX_FAILED_WRITES = 10;
 
 // The channel each game is in, for those whose channel still names them
 function findChannels(log) {
   const channels = new Map();
-  for (const { gameId, channelId } of findGames((err) => log(err.message))) {
+  const onError = (err, channelId) =>
+    log(`Can't read the game of channel ${channelId}: ${err.message}`);
+  for (const { gameId, channelId } of findGames(onError)) {
     const isOngoing = isGameOngoing({ channelId });
     if (isOngoing || !channels.has(gameId)) {
       channels.set(gameId, { channelId, isOngoing });
@@ -42,17 +46,26 @@ function recordedGames() {
 }
 
 // Ongoing games are left to the live mirror. The lists returned are of game
-// ids; with dryRun, "imported" has those that would be.
+// ids; with dryRun, "imported" has those that would be. A failed write is
+// marked "write" in "failed", and too many in a row set "aborted": the rest of
+// the games weren't tried.
 async function importHistory({
   store,
   dryRun = false,
   log = console.log,
   sleep = wait,
 }) {
-  const summary = { imported: [], ongoing: [], noResult: [], failed: [] };
+  const summary = {
+    imported: [],
+    ongoing: [],
+    noResult: [],
+    failed: [],
+    aborted: false,
+  };
   const channels = findChannels(log);
   const gameIds = recordedGames();
-  let writes = 0;
+  let failedWrites = 0;
+  let hasJustWritten = false;
 
   for (const [index, gameId] of gameIds.entries()) {
     if (index && index % 500 === 0) log(`${index} of ${gameIds.length}...`);
@@ -61,20 +74,38 @@ async function importHistory({
       summary.ongoing.push(gameId);
       continue;
     }
+    // Before the game is read, so that what's written is as fresh as can be
+    if (hasJustWritten) {
+      await sleep(WRITE_INTERVAL);
+      hasJustWritten = false;
+    }
+
+    let documents;
     try {
-      const documents = buildGame({ gameId, ...source(channel?.channelId) });
-      if (!documents) {
-        summary.noResult.push(gameId);
-        continue;
-      }
-      if (!dryRun) {
-        if (writes++) await sleep(WRITE_INTERVAL);
-        await store.importGame(gameId, documents);
-      }
-      summary.imported.push(gameId);
+      documents = buildGame({ gameId, ...source(channel?.channelId) });
     } catch (err) {
       summary.failed.push({ gameId, reason: err.message });
+      continue;
     }
+    if (!documents) {
+      summary.noResult.push(gameId);
+      continue;
+    }
+
+    if (!dryRun) {
+      hasJustWritten = true;
+      try {
+        await store.importGame(gameId, documents);
+        failedWrites = 0;
+      } catch (err) {
+        log(`Couldn't write ${gameId}: ${err.message}`);
+        summary.failed.push({ gameId, reason: err.message, write: true });
+        if (++failedWrites < MAX_FAILED_WRITES) continue;
+        summary.aborted = true;
+        break;
+      }
+    }
+    summary.imported.push(gameId);
   }
   return summary;
 }
