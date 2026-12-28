@@ -203,7 +203,8 @@ test("a rematch's PTN file carries the same piece counts", async (t) => {
 test("/tak shows each default beside its option, not among the choices", () => {
   const { options } = tak.data.toJSON();
   for (const { name, description, required, choices = [] } of options) {
-    if (!required) assert.match(description, /\(default: .+\)$/, name);
+    if (!required) assert.match(description, /\([^()]+\)$/, name);
+    assert.doesNotMatch(description, /default/i, name);
     for (const choice of choices) {
       assert.doesNotMatch(choice.name, /default/i, name);
     }

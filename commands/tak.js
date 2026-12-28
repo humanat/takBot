@@ -79,7 +79,7 @@ module.exports = {
     .addIntegerOption((option) =>
       option
         .setName("size")
-        .setDescription("Board size (default: 6x6)")
+        .setDescription("Board size (6x6)")
         .addChoices(
           { name: "3x3", value: 3 },
           { name: "4x4", value: 4 },
@@ -92,7 +92,7 @@ module.exports = {
     .addNumberOption((option) =>
       option
         .setName("komi")
-        .setDescription("Komi (default: 0)")
+        .setDescription("Komi (0)")
         .addChoices(
           { name: "4.5", value: 4.5 },
           { name: "4", value: 4 },
@@ -118,21 +118,19 @@ module.exports = {
     .addIntegerOption((option) =>
       option
         .setName("color")
-        .setDescription("Choose your color (default: random)")
+        .setDescription("Choose your color (random)")
         .addChoices(
           { name: "White (Player 1)", value: 1 },
           { name: "Black (Player 2)", value: 2 },
         ),
     )
     .addStringOption((option) =>
-      option
-        .setName("tps")
-        .setDescription("Initial TPS (default: empty board)"),
+      option.setName("tps").setDescription("Initial TPS (empty board)"),
     )
     .addStringOption((option) =>
       option
         .setName("opening")
-        .setDescription("Opening variation (default: Swap)")
+        .setDescription("Opening variation (Swap)")
         .addChoices(
           { name: "Swap", value: "swap" },
           { name: "No Swap", value: "no-swap" },
@@ -143,43 +141,43 @@ module.exports = {
     .addIntegerOption((option) =>
       option
         .setName("caps")
-        .setDescription("Cap stones per player (default: by board size)")
+        .setDescription("Cap stones per player (by board size)")
         .setMinValue(0),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats")
-        .setDescription("Flat stones per player (default: by board size)")
+        .setDescription("Flat stones per player (by board size)")
         .setMinValue(3),
     )
     .addIntegerOption((option) =>
       option
         .setName("caps1")
-        .setDescription("Cap stones for Player 1 (default: same as caps)")
+        .setDescription("Cap stones for Player 1 (same as caps)")
         .setMinValue(0),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats1")
-        .setDescription("Flat stones for Player 1 (default: same as flats)")
+        .setDescription("Flat stones for Player 1 (same as flats)")
         .setMinValue(3),
     )
     .addIntegerOption((option) =>
       option
         .setName("caps2")
-        .setDescription("Cap stones for Player 2 (default: same as caps)")
+        .setDescription("Cap stones for Player 2 (same as caps)")
         .setMinValue(0),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats2")
-        .setDescription("Flat stones for Player 2 (default: same as flats)")
+        .setDescription("Flat stones for Player 2 (same as flats)")
         .setMinValue(3),
     )
     .addIntegerOption((option) =>
       option
         .setName("inactive-interval")
-        .setDescription("Configure inactivity reminders (default: 1 Day)")
+        .setDescription("Configure inactivity reminders (1 Day)")
         .addChoices(
           { name: "1 Day", value: 864e5 },
           { name: "2 Days", value: 1728e5 },
@@ -191,14 +189,14 @@ module.exports = {
     .addStringOption((option) =>
       option
         .setName("theme")
-        .setDescription("Theme name or JSON (default: discord)")
+        .setDescription("Theme name or JSON (discord)")
         .setAutocomplete(true),
     )
     .addStringOption((option) =>
       option
         .setName("highlight")
         .setDescription(
-          "Mark the last move by its squares, pieces or both (default: Squares)",
+          "Mark the last move by its squares, pieces or both (Squares)",
         )
         .addChoices(
           { name: "Squares", value: "squares" },
@@ -208,29 +206,21 @@ module.exports = {
         ),
     )
     .addBooleanOption((option) =>
-      option
-        .setName("flat-counts")
-        .setDescription("Show flat counts (default: True)"),
+      option.setName("flat-counts").setDescription("Show flat counts (True)"),
     )
     .addBooleanOption((option) =>
-      option
-        .setName("stack-counts")
-        .setDescription("Show stack counts (default: True)"),
+      option.setName("stack-counts").setDescription("Show stack counts (True)"),
     )
     .addBooleanOption((option) =>
       option
         .setName("road-connections")
-        .setDescription("Show road connections (default: True)"),
+        .setDescription("Show road connections (True)"),
     )
     .addBooleanOption((option) =>
-      option
-        .setName("allow-links")
-        .setDescription("Allow links (default: True)"),
+      option.setName("allow-links").setDescription("Allow links (True)"),
     )
     .addBooleanOption((option) =>
-      option
-        .setName("blind")
-        .setDescription("Never show the board (default: False)"),
+      option.setName("blind").setDescription("Never show the board (False)"),
     ),
   async execute(interaction, client) {
     const options = interaction.options;
