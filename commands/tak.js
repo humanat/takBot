@@ -141,13 +141,13 @@ module.exports = {
     .addIntegerOption((option) =>
       option
         .setName("caps")
-        .setDescription("Cap stones per player (by board size)")
+        .setDescription("Cap stones per player (set by board size)")
         .setMinValue(0),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats")
-        .setDescription("Flat stones per player (by board size)")
+        .setDescription("Flat stones per player (set by board size)")
         .setMinValue(3),
     )
     .addIntegerOption((option) =>
@@ -177,7 +177,7 @@ module.exports = {
     .addIntegerOption((option) =>
       option
         .setName("inactive-interval")
-        .setDescription("Configure inactivity reminders (1 Day)")
+        .setDescription("Remind an inactive player after (1 Day)")
         .addChoices(
           { name: "1 Day", value: 864e5 },
           { name: "2 Days", value: 1728e5 },
@@ -220,7 +220,9 @@ module.exports = {
       option.setName("allow-links").setDescription("Allow links (True)"),
     )
     .addBooleanOption((option) =>
-      option.setName("blind").setDescription("Never show the board (False)"),
+      option
+        .setName("blind")
+        .setDescription("Play blind, with no board shown (False)"),
     ),
   async execute(interaction, client) {
     const options = interaction.options;
