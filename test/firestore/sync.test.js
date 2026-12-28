@@ -239,3 +239,33 @@ test("starting puts right the stored games a restart left ongoing", async (t) =>
   const second = util.getGameData({ channel: rematched.channel }).gameId;
   assert.strictEqual((await read(second)).game.state.hasEnded, false);
 });
+
+test("starting leaves another server's ongoing game as it is", async (t) => {
+  h.useTempRoot(t);
+  const client = {
+    channels: { fetch: async () => ({ guildId: "g2", parentId: "500" }) },
+  };
+  const config = { projectId, collectionPrefix: "g_", guilds: { g2: {} } };
+  const store = openStore(config);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const { gameId } = h.seedGame(channel);
+  await syncGame({ store, config, client }, { channelId: "900", gameId });
+  const ref = db.collection("g_gamesPublic").doc(gameId);
+  const stored = (await ref.get()).data();
+  assert.strictEqual(stored.state.hasEnded, false);
+
+  // Another bot, with no files for the game, sharing the collection
+  util.removeChannelFolder(channel);
+  const errors = [];
+  const mirror = start(client, {
+    config: { ...config, guilds: { g1: {} } },
+    log: () => {},
+    onError: (err) => errors.push(err),
+  });
+  t.after(() => mirror.stop());
+  await mirror.idle();
+  assert.deepStrictEqual(errors, []);
+  assert.deepStrictEqual((await ref.get()).data(), stored);
+  const root = await ref.collection("branches").doc("root").get();
+  assert.strictEqual(root.exists, true);
+});

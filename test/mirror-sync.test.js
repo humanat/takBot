@@ -606,10 +606,10 @@ test("starting catches up the stored ongoing games that no channel names", async
   assert.strictEqual(isIdle, false);
 
   release([
-    { gameId: ended, channelId: "900" },
-    { gameId: current, channelId: "900" },
-    { gameId: started, channelId: "901" },
-    { gameId: "1643099406110lost", channelId: "902" },
+    { gameId: ended, channelId: "900", guildId: "g1" },
+    { gameId: current, channelId: "900", guildId: "g1" },
+    { gameId: started, channelId: "901", guildId: "g1" },
+    { gameId: "1643099406110lost", channelId: "902", guildId: "g1" },
   ]);
   await idle;
   assert.deepStrictEqual(
@@ -622,6 +622,27 @@ test("starting catches up the stored ongoing games that no channel names", async
     ].sort(),
   );
   assert.deepStrictEqual(errors, []);
+});
+
+test("starting leaves alone the stored games of servers it doesn't mirror", async (t) => {
+  h.useTempRoot(t);
+  const store = fakeStore({
+    ongoingGames: async () => [
+      { gameId: "1643099406110aaaa", channelId: "902", guildId: "g1" },
+      { gameId: "1643099406120bbbb", channelId: "903", guildId: "g2" },
+      { gameId: "1643099406130cccc", channelId: "904", guildId: undefined },
+      // In every object, but not a listed guild
+      { gameId: "1643099406140dddd", channelId: "905", guildId: "constructor" },
+    ],
+  });
+  const { mirror, errors, logged } = startMirror(t, { store });
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, [
+    ["deleteGame", "1643099406110aaaa"],
+    ["markChannelGone", "902"],
+  ]);
+  assert.deepStrictEqual(errors, []);
+  assert.strictEqual(logged.length, 1);
 });
 
 test("a failed query for the stored games is reported, and no more", async (t) => {
@@ -658,7 +679,7 @@ test("a mirror stopped during the query does nothing with it", async (t) => {
   const store = fakeStore({ ongoingGames: () => held });
   const { mirror } = startMirror(t, { store });
   mirror.stop();
-  release([{ gameId: "1643099406110lost", channelId: "902" }]);
+  release([{ gameId: "1643099406110lost", channelId: "902", guildId: "g1" }]);
   await mirror.idle();
   assert.deepStrictEqual(store.calls, []);
 });

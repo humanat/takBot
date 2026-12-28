@@ -237,6 +237,6 @@ test("ongoingGames lists the unfinished games that have a channel", async () => 
     await store.writeGame(gameId, written);
   }
   assert.deepStrictEqual(await store.ongoingGames(), [
-    { gameId: "ongoing", channelId: "9" },
+    { gameId: "ongoing", channelId: "9", guildId: "g1" },
   ]);
 });

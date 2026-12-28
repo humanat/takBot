@@ -127,12 +127,13 @@ function openStore(config) {
       const { docs } = await db
         .collection(collection)
         .where("state.hasEnded", "==", false)
-        .select("discord.channelId")
+        .select("discord.channelId", "discord.guildId")
         .get();
       return docs
         .map((game) => ({
           gameId: game.id,
           channelId: game.get("discord.channelId"),
+          guildId: game.get("discord.guildId"),
         }))
         .filter(({ channelId }) => channelId);
     },

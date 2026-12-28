@@ -199,11 +199,15 @@ function start(
 
   // A game that was cancelled, deleted or rematched may have lost its last job
   // to a restart. No channel names it any more, but it's stored as ongoing.
+  // Another server's game may be another bot's, whose files aren't here.
   async function catchUp() {
     try {
       const games = await store.ongoingGames();
       if (isStopped) return;
-      games.filter(({ gameId }) => !pushed.has(gameId)).forEach(push);
+      games
+        .filter(({ guildId }) => Object.hasOwn(config.guilds, guildId))
+        .filter(({ gameId }) => !pushed.has(gameId))
+        .forEach(push);
     } catch (err) {
       onError(err);
     } finally {
