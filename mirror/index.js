@@ -204,4 +204,12 @@ function start(
   };
 }
 
-module.exports = { resolveDiscord, syncGame, prepareChannel, start };
+module.exports = {
+  discordFile,
+  readDiscordFile,
+  findGames,
+  resolveDiscord,
+  syncGame,
+  prepareChannel,
+  start,
+};

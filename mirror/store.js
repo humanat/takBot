@@ -74,6 +74,23 @@ function openStore(config) {
       });
     },
 
+    // For the one-time import, which takes away nothing the mirror has stored.
+    // A game it has no channel for keeps the stored one just as it is, as that
+    // may well still exist.
+    async importGame(gameId, { game, root }) {
+      const ref = refs(gameId);
+      await db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref.game);
+        let kept = game;
+        if (snapshot.exists) {
+          const stored = snapshot.data();
+          kept = keepStored(game, stored);
+          if (!game.discord) kept.discord = stored.discord || null;
+        }
+        transaction.set(ref.game, kept).set(ref.root, root);
+      });
+    },
+
     // Marks every game played in the channel, those before a rematch included
     async markChannelGone(channelId) {
       const query = db

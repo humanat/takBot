@@ -9,6 +9,7 @@
     "bot": "node bot",
     "test": "node --test test/*.test.js",
     "deploy": "node deploy-commands",
+    "import-history": "node scripts/import-history.js",
     "deploy:staging": "scripts/deploy.sh staging",
     "deploy:prod": "scripts/deploy.sh prod",
     "test:firestore": "npx -y firebase-tools@13 emulators:exec --config test/firestore/firebase.json --only firestore --project demo-takbot \"node --test test/firestore/*.test.js\""

@@ -24,3 +24,17 @@
        - Manage Threads and Posts
     4. Press the Copy button in the Scopes section
     5. Paste into a new browser tab
+
+## Mirror
+
+takBot can mirror its games into Firestore. It does so only when there is a `mirror.json` beside `bot.js`; without that file nothing changes. Copy `mirror.json.template` and fill it in:
+
+- `projectId`: the Firebase project.
+- `credentials`: the absolute path of a service account key file. Keep the key outside the checkout.
+- `collectionPrefix`: put before the collection's name, `gamesPublic`. May be empty.
+- `appUrl`: where PTN Ninja is, for the links takBot posts. `null` for no links.
+- `guilds`: the servers whose games are mirrored, by guild ID.
+
+`npm test` runs the tests. `npm run test:firestore` runs the Firestore tests against the emulator; it needs Java, and downloads `firebase-tools@13` through npx.
+
+To import the games already recorded, run `npm run import-history -- --dry-run` to see what would be written, then `npm run import-history`. Ongoing games and games with no result are skipped, and files that can't be read are listed. It can be run again.
