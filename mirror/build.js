@@ -88,7 +88,7 @@ function gameFiles(gameId, channelId, gameData, isOngoing) {
 
 // Whether a game is kept from being watched as it's played
 function isHiddenWhileOngoing(gameData) {
-  return !!gameData.blind || gameData.allowLinks === false;
+  return !!gameData.blind;
 }
 
 function drawOfferSeat(gameData) {
@@ -145,6 +145,8 @@ function buildGame({ gameId, channelId, discord }) {
   // off. Left out when unknown, so that the store keeps what it has.
   if (gameData) {
     for (const key of BOARD_PREFS) config[key] = gameData[key] !== false;
+    // Disallowing links is meant to keep a game from being analyzed
+    config.scratchboard = gameData.allowLinks !== false;
   }
 
   const createdAt = new Date(Number(gameId.slice(0, 13)));

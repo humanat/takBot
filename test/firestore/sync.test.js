@@ -204,7 +204,10 @@ test("starting puts right the stored games a restart left ongoing", async (t) =>
   // Both are stored while they're played, and then the mirror isn't running
   const [lost, rematched] = ["900", "901"].map((channelId) => {
     const channel = h.fakeChannel(channelId, "Ann-🆚-Bob");
-    const { gameId } = h.seedGame(channel, { flatCounts: false });
+    const { gameId } = h.seedGame(channel, {
+      flatCounts: false,
+      allowLinks: false,
+    });
     return { channel, channelId, gameId };
   });
   for (const { channel, channelId, gameId } of [lost, rematched]) {
@@ -236,6 +239,8 @@ test("starting puts right the stored games a restart left ongoing", async (t) =>
   assert.deepStrictEqual(game.config.discordIds, ["111", "222"]);
   assert.strictEqual(game.config.flatCounts, false);
   assert.strictEqual(game.config.stackCounts, true);
+  // Written without its game.json, it keeps its scratch board off
+  assert.strictEqual(game.config.scratchboard, false);
   const second = util.getGameData({ channel: rematched.channel }).gameId;
   assert.strictEqual((await read(second)).game.state.hasEnded, false);
 });

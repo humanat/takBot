@@ -43,7 +43,13 @@ function openDatabase({ projectId, credentials }) {
 }
 
 // What takBot's files say of a game only while its channel is on it
-const CHANNEL_CONFIG = ["discordIds", "flatCounts", "stackCounts", "showRoads"];
+const CHANNEL_CONFIG = [
+  "discordIds",
+  "flatCounts",
+  "stackCounts",
+  "showRoads",
+  "scratchboard",
+];
 
 // The game to write over the stored one, keeping what its files no longer say
 function keepStored(game, stored) {

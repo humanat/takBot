@@ -143,7 +143,6 @@ test("a mirrored game's new thread and /link point at the app", async (t) => {
 
 for (const [what, options, params] of [
   ["an ongoing blind game", {}, { blind: true }],
-  ["an ongoing game with links disallowed", {}, { allowLinks: false }],
   ["a game in an unlisted guild", { guildId: "g2" }, {}],
   ["a mirror with no appUrl", { appUrl: null }, {}],
 ]) {
@@ -154,6 +153,29 @@ for (const [what, options, params] of [
     assert.doesNotMatch(await link(thread), /Live:/);
   });
 }
+
+const REFUSAL = "Requests for links have been disallowed for this game.";
+
+test("an ongoing game with links disallowed gets the live link", async (t) => {
+  useMirror(t);
+  const { thread, gameId, post } = await start({ allowLinks: false });
+  const url = `https://x.test/g/${gameId}`;
+  assert.ok(post.endsWith(`\n[Watch live on PTN Ninja](<${url}>)`), post);
+  // The live link alone: the analysis link is still refused
+  assert.strictEqual(await link(thread), `Live: <${url}>\n${REFUSAL}`);
+  const again = await playRematch(thread);
+  const next = util.getGameData({ channel: thread }).gameId;
+  assert.ok(
+    again.endsWith(`\n[Watch live on PTN Ninja](<https://x.test/g/${next}>)`),
+    again,
+  );
+});
+
+test("with no live link, /link still refuses a game with links disallowed", async (t) => {
+  useLink(t, null);
+  const { thread } = await start({ allowLinks: false });
+  assert.strictEqual(await link(thread), REFUSAL);
+});
 
 test("stopping the mirror takes the live link with it", async (t) => {
   const mirror = useMirror(t);

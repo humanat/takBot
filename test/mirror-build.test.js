@@ -63,6 +63,7 @@ test("a new game", async (t) => {
     flatCounts: true,
     stackCounts: true,
     showRoads: true,
+    scratchboard: true,
   });
   assert.deepStrictEqual(game.tags, {
     player1: "Ann",
@@ -223,9 +224,20 @@ test("a game started from a position", async (t) => {
   assert.strictEqual(build().game.state.tps, ongoing);
 });
 
+test("an ongoing game with links disallowed is built, without its scratch board", async (t) => {
+  const { channel, build } = await start(t, { allowLinks: false });
+  await move(channel, ann(), "a1");
+  const { game } = build();
+  assert.strictEqual(game.state.hasEnded, false);
+  assert.strictEqual(game.config.scratchboard, false);
+  await act(channel, ann(), resign);
+  // Left as it was: PTN Ninja unlocks a game by its having ended
+  assert.strictEqual(build().game.config.scratchboard, false);
+});
+
 for (const [what, params] of [
   ["blind game", { blind: true }],
-  ["game with links disallowed", { allowLinks: false }],
+  ["blind game with links disallowed", { blind: true, allowLinks: false }],
 ]) {
   test(`an ongoing ${what} is not built until it ends`, async (t) => {
     const { channel, build } = await start(t, params);
