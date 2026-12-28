@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "discord.js": "^14.15.2",
+    "firebase-admin": "^12.1.0",
     "lz-string": "^1.5.0",
     "timestring": "^6.0.0"
   },
@@ -9,6 +10,7 @@
     "test": "node --test test/*.test.js",
     "deploy": "node deploy-commands",
     "deploy:staging": "scripts/deploy.sh staging",
-    "deploy:prod": "scripts/deploy.sh prod"
+    "deploy:prod": "scripts/deploy.sh prod",
+    "test:firestore": "npx -y firebase-tools@13 emulators:exec --config test/firestore/firebase.json --only firestore --project demo-takbot \"node --test test/firestore/*.test.js\""
   }
 }

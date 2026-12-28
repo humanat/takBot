@@ -1,0 +1,7 @@
+{
+  "projectId": "your-firebase-project",
+  "credentials": "/absolute/path/outside/this/folder/service-account.json",
+  "collectionPrefix": "",
+  "appUrl": "https://ptn.ninja",
+  "guilds": { "your-guild-id": { "homeChannelId": "your-channel-id" } }
+}

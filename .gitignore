@@ -5,3 +5,5 @@ auth.json
 results.db
 .DS_Store
 deploy.env
+mirror.json
+firestore-debug.log
