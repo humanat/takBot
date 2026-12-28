@@ -109,8 +109,11 @@ back() {
   git submodule update --init --quiet || true
 }
 
-# Local changes on the host that the new commit doesn't touch are kept; ones
-# it does touch stop the checkout here, before anything has changed.
+# npm install rewrites the lock file on the host. It is generated, never
+# edited there, so it's put back before it can block the checkout.
+git checkout --quiet -- package-lock.json
+# Other local changes on the host that the new commit doesn't touch are kept;
+# ones it does touch stop the checkout here, before anything has changed.
 git checkout --quiet -B "$BRANCH" "$SHA"
 # The submodule comes from its own remote, so its commit must be pushed there
 if ! git submodule update --init --quiet; then
@@ -122,6 +125,7 @@ fi
 if ! git diff --quiet "$PREV_SHA" "$SHA" -- package-lock.json; then
   echo "Dependencies changed: installing."
   npm install --no-audit --no-fund --silent || { back; exit 1; }
+  git checkout --quiet -- package-lock.json
 fi
 if ! git diff --quiet "$PREV_SHA" "$SHA" -- TPS-Ninja; then
   echo "TPS-Ninja changed: installing its dependencies."
