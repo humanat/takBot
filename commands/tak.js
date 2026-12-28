@@ -153,25 +153,25 @@ module.exports = {
     .addIntegerOption((option) =>
       option
         .setName("caps1")
-        .setDescription("Cap stones for Player 1 (same as caps)")
+        .setDescription("Cap stones for Player 1 (same as the caps option)")
         .setMinValue(0),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats1")
-        .setDescription("Flat stones for Player 1 (same as flats)")
+        .setDescription("Flat stones for Player 1 (same as the flats option)")
         .setMinValue(3),
     )
     .addIntegerOption((option) =>
       option
         .setName("caps2")
-        .setDescription("Cap stones for Player 2 (same as caps)")
+        .setDescription("Cap stones for Player 2 (same as the caps option)")
         .setMinValue(0),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats2")
-        .setDescription("Flat stones for Player 2 (same as flats)")
+        .setDescription("Flat stones for Player 2 (same as the flats option)")
         .setMinValue(3),
     )
     .addIntegerOption((option) =>
