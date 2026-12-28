@@ -107,10 +107,8 @@ test("the start post, the rematch post and /link carry the live link", async (t)
   useLink(t);
   const { thread, gameId, post } = await start();
   assert.strictEqual(post, turnMessage(thread) + WATCH);
-  assert.strictEqual(
-    await link(thread),
-    `Live: <${URL}>\n${util.getLink(gameId)}`,
-  );
+  // The mirrored game's link alone, in place of the permalink
+  assert.strictEqual(await link(thread), `<${URL}>`);
   const again = await playRematch(thread);
   assert.strictEqual(again, turnMessage(thread) + WATCH);
 });
@@ -138,7 +136,7 @@ test("a mirrored game's new thread and /link point at the app", async (t) => {
   const { thread, gameId, post } = await start();
   const url = `https://x.test/g/${gameId}`;
   assert.ok(post.endsWith(`\n[Watch live on PTN Ninja](<${url}>)`), post);
-  assert.ok((await link(thread)).startsWith(`Live: <${url}>\n`));
+  assert.strictEqual(await link(thread), `<${url}>`);
 });
 
 for (const [what, options, params] of [
@@ -150,7 +148,7 @@ for (const [what, options, params] of [
     useMirror(t, options);
     const { thread, post } = await start(params);
     assert.doesNotMatch(post, /PTN Ninja/);
-    assert.doesNotMatch(await link(thread), /Live:/);
+    assert.doesNotMatch(await link(thread), /x\.test/);
   });
 }
 
@@ -161,8 +159,7 @@ test("an ongoing game with links disallowed gets the live link", async (t) => {
   const { thread, gameId, post } = await start({ allowLinks: false });
   const url = `https://x.test/g/${gameId}`;
   assert.ok(post.endsWith(`\n[Watch live on PTN Ninja](<${url}>)`), post);
-  // The live link alone: the analysis link is still refused
-  assert.strictEqual(await link(thread), `Live: <${url}>\n${REFUSAL}`);
+  assert.strictEqual(await link(thread), `<${url}>`);
   const again = await playRematch(thread);
   const next = util.getGameData({ channel: thread }).gameId;
   assert.ok(
@@ -204,7 +201,7 @@ test("stopping the mirror takes the live link with it", async (t) => {
   const mirror = useMirror(t);
   const { thread } = await start();
   mirror.stop();
-  assert.doesNotMatch(await link(thread), /Live:/);
+  assert.match(await link(thread), /^<https:\/\/ptn\.ninja\//);
   assert.doesNotMatch(await playRematch(thread), /PTN Ninja/);
 });
 

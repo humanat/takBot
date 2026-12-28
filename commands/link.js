@@ -41,16 +41,16 @@ module.exports = {
         );
       }
       gameId = gameData.gameId;
+      // A mirrored game's page follows the game, so it's the link to give
       const url = liveLink(
         interaction.channelId || interaction.channel.id,
         gameId,
       );
-      if (url) message = `Live: <${url}>\n`;
-      // The live link has no analysis, so it's given though the others aren't
+      if (url) return sendMessage(interaction, `<${url}>`);
       if (gameData.allowLinks === false) {
         return sendMessage(
           interaction,
-          message + "Requests for links have been disallowed for this game.",
+          "Requests for links have been disallowed for this game.",
           true,
         );
       }
