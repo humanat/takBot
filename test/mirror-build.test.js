@@ -60,6 +60,9 @@ test("a new game", async (t) => {
     players: [null, null],
     discordIds: ["1", "2"],
     playerNames: ["Ann", "Bob"],
+    flatCounts: true,
+    stackCounts: true,
+    showRoads: true,
   });
   assert.deepStrictEqual(game.tags, {
     player1: "Ann",
@@ -100,6 +103,15 @@ test("board preferences and the opening are copied", async (t) => {
   assert.strictEqual(game.config.flatCounts, false);
   assert.strictEqual(game.config.stackCounts, false);
   assert.strictEqual(game.config.showRoads, false);
+});
+
+test("a board preference turned off leaves the others on", async (t) => {
+  const { build } = await start(t, { flatCounts: false });
+  const { flatCounts, stackCounts, showRoads } = build().game.config;
+  assert.deepStrictEqual(
+    [flatCounts, stackCounts, showRoads],
+    [false, true, true],
+  );
 });
 
 test("moves", async (t) => {
@@ -211,13 +223,18 @@ test("a game started from a position", async (t) => {
   assert.strictEqual(build().game.state.tps, ongoing);
 });
 
-test("an ongoing blind game is not built", async (t) => {
-  const { channel, build } = await start(t, { blind: true });
-  await move(channel, ann(), "a1");
-  assert.strictEqual(build(), null);
-  await act(channel, ann(), resign);
-  assert.strictEqual(build().game.state.hasEnded, true);
-});
+for (const [what, params] of [
+  ["blind game", { blind: true }],
+  ["game with links disallowed", { allowLinks: false }],
+]) {
+  test(`an ongoing ${what} is not built until it ends`, async (t) => {
+    const { channel, build } = await start(t, params);
+    await move(channel, ann(), "a1");
+    assert.strictEqual(build(), null);
+    await act(channel, ann(), resign);
+    assert.strictEqual(build().game.state.hasEnded, true);
+  });
+}
 
 test("a game with no PTN is not built", (t) => {
   h.useTempRoot(t);
@@ -240,8 +257,13 @@ function importFile(t, text) {
 test("an imported file with no channel", (t) => {
   const build = importFile(t, `${HEADER} a6 f1 d4 a6> Sc5 b6- 0-R`);
   const { game, root } = build();
-  assert.deepStrictEqual(game.config.discordIds, [null, null]);
-  assert.deepStrictEqual(game.config.playerNames, ["ann", "bob"]);
+  assert.deepStrictEqual(game.config, {
+    isPrivate: false,
+    isOpen: false,
+    players: [null, null],
+    discordIds: [null, null],
+    playerNames: ["ann", "bob"],
+  });
   assert.strictEqual(game.discord, null);
   assert.deepStrictEqual(game.tags, {
     player1: "ann",
@@ -284,8 +306,14 @@ test("a rematch leaves the old game without its channel's metadata", async (t) =
   await act(channel, ann(), rematch);
   const { game, root } = build();
   assert.strictEqual(game.state.hasEnded, true);
-  assert.deepStrictEqual(game.config.discordIds, [null, null]);
-  assert.deepStrictEqual(game.config.playerNames, ["Ann", "Bob"]);
+  // Nor the board preferences, which the store keeps
+  assert.deepStrictEqual(game.config, {
+    isPrivate: false,
+    isOpen: false,
+    players: [null, null],
+    discordIds: [null, null],
+    playerNames: ["Ann", "Bob"],
+  });
   assert.deepStrictEqual(root.plies, ended.root.plies);
   assert.deepStrictEqual(
     game.updatedAt,

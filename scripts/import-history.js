@@ -13,6 +13,7 @@ async function main(args) {
   const config = loadConfig();
   if (!config) throw new Error("No mirror.json, so there's nowhere to import.");
   const store = openStore(config);
+  console.log(`Importing to ${store.collection}`);
   const summary = await importHistory({ store, dryRun });
 
   const writes = summary.failed.filter(({ write }) => write);

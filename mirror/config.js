@@ -23,9 +23,13 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
     throw invalid(`invalid JSON (${err.message})`);
   }
 
-  const config = { collectionPrefix: "", guilds: {}, appUrl: null, ...parsed };
+  const config = { guilds: {}, appUrl: null, ...parsed };
   if (typeof config.projectId !== "string" || !config.projectId) {
     throw invalid("projectId is missing or not a string");
+  }
+  // Never assumed: without one, the games go to production's collection
+  if (config.collectionPrefix === undefined) {
+    throw invalid('collectionPrefix is required ("" for production)');
   }
   if (typeof config.collectionPrefix !== "string") {
     throw invalid("collectionPrefix must be a string");
@@ -36,6 +40,15 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
   }
   if (Object.prototype.toString.call(config.guilds) !== "[object Object]") {
     throw invalid("guilds must be an object");
+  }
+  if (config.appUrl !== null) {
+    if (
+      typeof config.appUrl !== "string" ||
+      !/^https?:\/\/[^/]/.test(config.appUrl)
+    ) {
+      throw invalid("appUrl must be an http(s) URL");
+    }
+    config.appUrl = config.appUrl.replace(/\/+$/, "");
   }
   return config;
 }

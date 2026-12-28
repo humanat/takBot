@@ -42,6 +42,7 @@ test("a game played in Discord is in Firestore", async (t) => {
   };
   const mirror = start(client, {
     config: { projectId, collectionPrefix: "s_", guilds: { g1: {} } },
+    log: () => {},
   });
   t.after(() => mirror.stop());
 
@@ -184,4 +185,57 @@ test("an ending that wasn't written survives its channel's deletion", async (t) 
     game: undefined,
     root: undefined,
   });
+});
+
+test("starting puts right the stored games a restart left ongoing", async (t) => {
+  h.useTempRoot(t);
+  const client = {
+    channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+  };
+  const config = { projectId, collectionPrefix: "o_", guilds: { g1: {} } };
+  const store = openStore(config);
+  const ann = h.fakeMember("111", "Ann");
+  const read = async (id) => {
+    const ref = db.collection("o_gamesPublic").doc(id);
+    const root = await ref.collection("branches").doc("root").get();
+    return { game: (await ref.get()).data(), root: root.data() };
+  };
+
+  // Both are stored while they're played, and then the mirror isn't running
+  const [lost, rematched] = ["900", "901"].map((channelId) => {
+    const channel = h.fakeChannel(channelId, "Ann-🆚-Bob");
+    const { gameId } = h.seedGame(channel, { flatCounts: false });
+    return { channel, channelId, gameId };
+  });
+  for (const { channel, channelId, gameId } of [lost, rematched]) {
+    await h.play(channel, ["a1", "e5"]);
+    await syncGame({ store, config, client }, { channelId, gameId });
+    assert.strictEqual((await read(gameId)).game.state.hasEnded, false);
+  }
+  util.removeChannelFolder(lost.channel);
+  await resign.execute(h.interaction(rematched.channel, ann));
+  await rematch.execute(h.interaction(rematched.channel, ann));
+
+  const errors = [];
+  const mirror = start(client, {
+    config,
+    log: () => {},
+    onError: (err) => errors.push(err),
+  });
+  t.after(() => mirror.stop());
+  await mirror.idle();
+
+  assert.deepStrictEqual(errors, []);
+  assert.deepStrictEqual(await read(lost.gameId), {
+    game: undefined,
+    root: undefined,
+  });
+  const { game } = await read(rematched.gameId);
+  assert.strictEqual(game.state.hasEnded, true);
+  assert.strictEqual(game.state.result, "0-1");
+  assert.deepStrictEqual(game.config.discordIds, ["111", "222"]);
+  assert.strictEqual(game.config.flatCounts, false);
+  assert.strictEqual(game.config.stackCounts, true);
+  const second = util.getGameData({ channel: rematched.channel }).gameId;
+  assert.strictEqual((await read(second)).game.state.hasEnded, false);
 });

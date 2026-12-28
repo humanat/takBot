@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { inspect } = require("util");
 const { loadConfig } = require("../mirror/config");
 const { openStore } = require("../mirror/store");
 
@@ -30,7 +31,10 @@ test("the template's contents load", () => {
 });
 
 test("the optional settings have defaults", (t) => {
-  const file = configFile(t, '{ "projectId": "demo-takbot" }');
+  const file = configFile(
+    t,
+    '{ "projectId": "demo-takbot", "collectionPrefix": "" }',
+  );
   assert.deepStrictEqual(loadConfig(file), {
     projectId: "demo-takbot",
     collectionPrefix: "",
@@ -42,6 +46,57 @@ test("the optional settings have defaults", (t) => {
 test("a config without a project is refused", (t) => {
   const file = configFile(t, '{ "collectionPrefix": "t_" }');
   assert.throws(() => loadConfig(file), /mirror\.json: .*projectId/);
+});
+
+test("a config without a prefix is refused, as that would mean production", (t) => {
+  for (const contents of [
+    '{ "projectId": "demo-takbot" }',
+    '{ "projectId": "demo-takbot", "colectionPrefix": "staging_" }',
+  ]) {
+    const file = configFile(t, contents);
+    assert.throws(() => loadConfig(file), {
+      message: 'mirror.json: collectionPrefix is required ("" for production)',
+    });
+  }
+});
+
+test("appUrl is an http(s) URL or nothing, without its trailing slashes", (t) => {
+  const load = (appUrl) =>
+    loadConfig(
+      configFile(
+        t,
+        JSON.stringify({
+          projectId: "demo-takbot",
+          collectionPrefix: "",
+          appUrl,
+        }),
+      ),
+    ).appUrl;
+  for (const [given, loaded] of [
+    [undefined, null],
+    [null, null],
+    ["https://ptn.ninja", "https://ptn.ninja"],
+    ["https://ptn.ninja/", "https://ptn.ninja"],
+    ["http://localhost:8080//", "http://localhost:8080"],
+  ]) {
+    assert.strictEqual(load(given), loaded);
+  }
+  for (const refused of [
+    "",
+    "ptn.ninja",
+    "ftp://x",
+    "https://",
+    5,
+    false,
+    {},
+    ["https://x"],
+  ]) {
+    assert.throws(
+      () => load(refused),
+      { message: "mirror.json: appUrl must be an http(s) URL" },
+      JSON.stringify(refused),
+    );
+  }
 });
 
 test("a prefix that would change the path is refused", (t) => {
@@ -67,6 +122,7 @@ test("settings of the wrong kind are refused", (t) => {
     for (const value of values) {
       const contents = JSON.stringify({
         projectId: "demo-takbot",
+        collectionPrefix: "",
         [key]: value,
       });
       const file = configFile(t, contents);
@@ -79,7 +135,7 @@ test("settings of the wrong kind are refused", (t) => {
   }
 });
 
-test("a store without credentials is refused before Firebase loads", (t) => {
+function withoutEmulator(t) {
   const { FIRESTORE_EMULATOR_HOST } = process.env;
   delete process.env.FIRESTORE_EMULATOR_HOST;
   t.after(() => {
@@ -87,6 +143,34 @@ test("a store without credentials is refused before Firebase loads", (t) => {
       process.env.FIRESTORE_EMULATOR_HOST = FIRESTORE_EMULATOR_HOST;
     }
   });
+}
+
+test("a key that can't be read is refused without naming its file", (t) => {
+  withoutEmulator(t);
+  const invalid = configFile(t, "{ not a key");
+  const dir = path.dirname(invalid);
+  for (const [credentials, code] of [
+    [path.join(dir, "missing.json"), "ENOENT"],
+    [invalid, "invalid JSON"],
+  ]) {
+    assert.throws(
+      () => openStore({ projectId: "demo-takbot", credentials }),
+      (err) => {
+        assert.strictEqual(
+          err.message,
+          `mirror.json: the credentials file can't be read (${code})`,
+        );
+        // As console.error would show it
+        assert.ok(!inspect(err).includes(dir));
+        assert.ok(!("cause" in err));
+        return true;
+      },
+    );
+  }
+});
+
+test("a store without credentials is refused before Firebase loads", (t) => {
+  withoutEmulator(t);
   assert.throws(() => openStore({ projectId: "demo-takbot" }), {
     message: "mirror.json: credentials is required",
   });

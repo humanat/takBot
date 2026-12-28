@@ -86,6 +86,11 @@ function gameFiles(gameId, channelId, gameData, isOngoing) {
   return files;
 }
 
+// Whether a game is kept from being watched as it's played
+function isHiddenWhileOngoing(gameData) {
+  return !!gameData.blind || gameData.allowLinks === false;
+}
+
 function drawOfferSeat(gameData) {
   const offer = gameData.drawOffer;
   if (!offer || offer.tps !== gameData.tps) return null;
@@ -93,7 +98,7 @@ function drawOfferSeat(gameData) {
 }
 
 // The game and root branch documents, or null when the game isn't mirrored: it
-// has no PTN file, it's blind and ongoing, or it ended without a result.
+// has no PTN file, it's hidden while ongoing, or it ended without a result.
 // channelId and discord are null for an import with no channel folder.
 function buildGame({ gameId, channelId, discord }) {
   let text;
@@ -108,7 +113,7 @@ function buildGame({ gameId, channelId, discord }) {
   let gameData = channelId ? util.getGameData({ channelId }) : undefined;
   if (gameData && gameData.gameId !== gameId) gameData = undefined;
   const isOngoing = !!gameData && util.isGameOngoing({ channelId });
-  if (isOngoing && gameData.blind) return null;
+  if (isOngoing && isHiddenWhileOngoing(gameData)) return null;
 
   const ptn = parsePtn(text);
   const result = isOngoing ? "" : ptn.result || resultFromHistory(gameId);
@@ -136,8 +141,10 @@ function buildGame({ gameId, channelId, discord }) {
       ? [gameData.player1, gameData.player2]
       : [ptn.tags.player1, ptn.tags.player2],
   };
-  for (const key of BOARD_PREFS) {
-    if (gameData && gameData[key] !== undefined) config[key] = gameData[key];
+  // game.json has only those turned off, but PTN Ninja takes a missing one as
+  // off. Left out when unknown, so that the store keeps what it has.
+  if (gameData) {
+    for (const key of BOARD_PREFS) config[key] = gameData[key] !== false;
   }
 
   const createdAt = new Date(Number(gameId.slice(0, 13)));
@@ -176,4 +183,4 @@ function buildGame({ gameId, channelId, discord }) {
   return { game, root };
 }
 
-module.exports = { buildGame, replay, resultFromHistory };
+module.exports = { buildGame, isHiddenWhileOngoing, replay, resultFromHistory };

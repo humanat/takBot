@@ -442,6 +442,10 @@ async function startGame(msg, opponent, params = {}) {
     setTheme(destination, theme);
   }
   emitGameChanged(destination.channel.id, "start", gameData.gameId);
+  // Before the wait below, during which the game can already be played
+  clearDeleteTimer(msg);
+  setInactiveTimer(destination, gameData, canvas);
+
   // A running mirror needs the channel's guild to link to the game
   await prepareMirror(destination.channel.id);
   const message = withLiveLink(
@@ -450,9 +454,6 @@ async function startGame(msg, opponent, params = {}) {
     gameData.gameId,
   );
   sendPngToDiscord(destination, canvas, message);
-
-  clearDeleteTimer(msg);
-  setInactiveTimer(destination, gameData, canvas);
 
   if (msg.isRemote) {
     msg.result = { gameId: gameData.gameId, channelId: destination.channel.id };

@@ -31,9 +31,11 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 
 - `projectId`: the Firebase project.
 - `credentials`: the absolute path of a service account key file. Keep the key outside the checkout.
-- `collectionPrefix`: put before the collection's name, `gamesPublic`. May be empty.
-- `appUrl`: where PTN Ninja is, for the links takBot posts. `null` for no links.
+- `collectionPrefix`: put before the collection's name, `gamesPublic`. Required: `""` is production's, and staging uses `staging_`. Two bots must not share a collection, as each removes the ongoing games it has no files for.
+- `appUrl`: where PTN Ninja is, for the links takBot posts. An `http://` or `https://` URL, or `null` for no links.
 - `guilds`: the servers whose games are mirrored, by guild ID.
+
+Blind games, and games started with links disallowed, are mirrored only once they end.
 
 `npm test` runs the tests. `npm run test:firestore` runs the Firestore tests against the emulator; it needs Java, and downloads `firebase-tools@13` through npx.
 

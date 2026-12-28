@@ -1,5 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("fs");
+const path = require("path");
+const paths = require("../paths");
 const util = require("../util");
 const h = require("./helpers");
 const { createRemoteMessage, runRemote } = require("../remote");
@@ -31,7 +34,7 @@ function useMirror(t, { guildId = "g1", ...overrides } = {}) {
     await mirror.idle();
   });
   h.useTempRoot(t);
-  const store = {};
+  const store = { ongoingGames: async () => [] };
   for (const method of [
     "writeGame",
     "writeGameKeepingPlayers",
@@ -46,6 +49,7 @@ function useMirror(t, { guildId = "g1", ...overrides } = {}) {
   mirror = mirrorModule.start(client, {
     config: { ...config, ...overrides },
     store,
+    log: () => {},
     onError: (err) => assert.fail(err),
   });
   return mirror;
@@ -139,6 +143,7 @@ test("a mirrored game's new thread and /link point at the app", async (t) => {
 
 for (const [what, options, params] of [
   ["an ongoing blind game", {}, { blind: true }],
+  ["an ongoing game with links disallowed", {}, { allowLinks: false }],
   ["a game in an unlisted guild", { guildId: "g2" }, {}],
   ["a mirror with no appUrl", { appUrl: null }, {}],
 ]) {
@@ -188,6 +193,32 @@ test("a guild lookup that never ends holds the first post for 2 seconds at most"
   timers[0].callback();
   await started;
   assert.strictEqual(thread.sent[0].content, turnMessage(thread));
+});
+
+test("a move made during the guild lookup keeps its inactivity timer", async (t) => {
+  useLink(t, () => "");
+  let release;
+  t.mock.method(
+    mirrorModule,
+    "prepareChannel",
+    () => new Promise((resolve) => (release = resolve)),
+  );
+  const home = h.fakeChannel("500", "tak-challenges");
+  const msg = createRemoteMessage({ channel: home, member: ann() });
+  const started = startGame(msg, bob(), { color: "white" });
+  for (let i = 0; i < 5; i++) await nextTurn();
+
+  const thread = home.createdThreads[0];
+  const nextPlayer = () => {
+    const dir = path.join(paths.channelDir(thread.id), "timers");
+    const file = path.join(dir, "inactive.json");
+    return JSON.parse(fs.readFileSync(file, "utf8")).playerId;
+  };
+  assert.strictEqual(nextPlayer(), "111");
+  await h.play(thread, ["a1"]);
+  release();
+  await started;
+  assert.strictEqual(nextPlayer(), "222");
 });
 
 test("a guild lookup that fails leaves the game to start without the link", async (t) => {

@@ -24,7 +24,12 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 // Records its calls as [method, gameId, documents]
 function fakeStore(overrides = {}) {
   const calls = [];
-  const store = { calls };
+  const store = {
+    calls,
+    collection: "t_gamesPublic",
+    // Not a call: it's made once, at every start
+    ongoingGames: overrides.ongoingGames || (async () => []),
+  };
   for (const method of [
     "writeGame",
     "writeGameKeepingPlayers",
@@ -59,9 +64,11 @@ function startMirror(t, options = {}) {
   const client = options.client || fakeClient();
   const errors = [];
   const timers = [];
+  const logged = [];
   const mirror = mirrorModule.start(client, {
     config,
     store,
+    log: (line) => logged.push(line),
     onError: (err) => errors.push(err),
     setTimeout: (callback) => void timers.push(callback),
   });
@@ -74,7 +81,7 @@ function startMirror(t, options = {}) {
     process.off("unhandledRejection", onUnhandled);
     assert.deepStrictEqual(unhandled, []);
   });
-  return { mirror, store, client, errors, timers };
+  return { mirror, store, client, errors, timers, logged };
 }
 
 function seed(channelId = "900", overrides = {}) {
@@ -561,6 +568,99 @@ test("starting writes every game there is", async (t) => {
   );
   // Only the damaged file is worth a mention
   assert.strictEqual(errors.length, 1);
+});
+
+test("starting says once where the games go", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  const { mirror, logged } = startMirror(t);
+  await h.play(channel, ["a1"]);
+  await mirror.idle();
+  assert.deepStrictEqual(logged, ["Mirroring to t_gamesPublic"]);
+});
+
+test("starting catches up the stored ongoing games that no channel names", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId: ended } = seed("900");
+  await resign.execute(h.interaction(channel, ann()));
+  await rematch.execute(h.interaction(channel, ann()));
+  const current = util.getGameData({ channel }).gameId;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const store = fakeStore({ ongoingGames: () => held });
+  const { mirror, errors } = startMirror(t, { store });
+
+  // Started during the query, which finds it too
+  const { gameId: started } = seed("901");
+  emitGameChanged("901", "start", started);
+  await settle();
+  const names = () => store.calls.map(([method, id]) => [method, id]).sort();
+  const before = [
+    ["writeGame", current],
+    ["writeGame", started],
+  ].sort();
+  assert.deepStrictEqual(names(), before);
+  let isIdle = false;
+  const idle = mirror.idle().then(() => (isIdle = true));
+  await settle();
+  assert.strictEqual(isIdle, false);
+
+  release([
+    { gameId: ended, channelId: "900" },
+    { gameId: current, channelId: "900" },
+    { gameId: started, channelId: "901" },
+    { gameId: "1643099406110lost", channelId: "902" },
+  ]);
+  await idle;
+  assert.deepStrictEqual(
+    names(),
+    [
+      ...before,
+      ["writeGameKeepingPlayers", ended],
+      ["deleteGame", "1643099406110lost"],
+      ["markChannelGone", "902"],
+    ].sort(),
+  );
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a failed query for the stored games is reported, and no more", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  for (const ongoingGames of [
+    async () => {
+      throw new Error("offline");
+    },
+    () => {
+      throw new Error("offline");
+    },
+  ]) {
+    const store = fakeStore({ ongoingGames });
+    const { mirror, errors, timers } = startMirror(t, { store });
+    await mirror.idle();
+    assert.strictEqual(store.calls.length, 1);
+    emitGameChanged("900", "move", util.getGameData({ channel }).gameId);
+    await mirror.idle();
+    assert.strictEqual(store.calls.length, 2);
+    assert.deepStrictEqual(
+      errors.map((err) => err.message),
+      ["offline"],
+    );
+    assert.strictEqual(timers.length, 0);
+    mirror.stop();
+  }
+});
+
+test("a mirror stopped during the query does nothing with it", async (t) => {
+  h.useTempRoot(t);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const store = fakeStore({ ongoingGames: () => held });
+  const { mirror } = startMirror(t, { store });
+  mirror.stop();
+  release([{ gameId: "1643099406110lost", channelId: "902" }]);
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, []);
 });
 
 test("starting without a data folder is fine", async (t) => {

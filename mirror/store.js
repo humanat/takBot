@@ -1,21 +1,37 @@
 // The only module that talks to Firestore. firebase-admin is loaded when a
 // store is opened, so that takBot without a mirror never loads it.
 
+const fs = require("fs");
+
 // One Firestore per project: an app can only be initialized once, and its
 // settings only applied once
 const databases = new Map();
+
+// The service account's key. Its path is kept out of the errors, which are
+// logged; firebase-admin would put it in them.
+function readKey(file) {
+  let reason;
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    reason = err instanceof SyntaxError ? "invalid JSON" : err.code;
+  }
+  throw new Error(
+    `mirror.json: the credentials file can't be read (${reason})`,
+  );
+}
 
 function openDatabase({ projectId, credentials }) {
   let db = databases.get(projectId);
   if (db) return db;
 
+  const isEmulated = !!process.env.FIRESTORE_EMULATOR_HOST;
+  const key = isEmulated ? null : readKey(credentials);
   const { initializeApp, cert } = require("firebase-admin/app");
   const { initializeFirestore } = require("firebase-admin/firestore");
 
   const options = { projectId };
-  if (!process.env.FIRESTORE_EMULATOR_HOST) {
-    options.credential = cert(credentials);
-  }
+  if (!isEmulated) options.credential = cert(key);
   const app = initializeApp(options, `mirror-${projectId}`);
   // REST uses less memory than gRPC, and the host has little to spare
   db = initializeFirestore(app, { preferRest: true });
@@ -104,6 +120,21 @@ function openStore(config) {
             transaction.update(ref, { "discord.exists": false }),
           );
       });
+    },
+
+    // The games stored as unfinished, but for those with no channel
+    async ongoingGames() {
+      const { docs } = await db
+        .collection(collection)
+        .where("state.hasEnded", "==", false)
+        .select("discord.channelId")
+        .get();
+      return docs
+        .map((game) => ({
+          gameId: game.id,
+          channelId: game.get("discord.channelId"),
+        }))
+        .filter(({ channelId }) => channelId);
     },
 
     async deleteGame(gameId) {

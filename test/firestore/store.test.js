@@ -221,3 +221,22 @@ test("prefixes keep their games apart", async () => {
   assert.strictEqual((await read("plain", "t_gamesPublic")).game, undefined);
   assert.strictEqual((await read("prefixed", "gamesPublic")).game, undefined);
 });
+
+test("ongoingGames lists the unfinished games that have a channel", async () => {
+  const store = openTestStore("o1_");
+  assert.deepStrictEqual(await store.ongoingGames(), []);
+
+  const discord = { guildId: "g1", channelId: "9", exists: true };
+  for (const [gameId, hasEnded, options] of [
+    ["ongoing", false, { discord }],
+    ["ended", true, { discord }],
+    ["no-channel", false, {}],
+  ]) {
+    const written = documents(options);
+    written.game.state.hasEnded = hasEnded;
+    await store.writeGame(gameId, written);
+  }
+  assert.deepStrictEqual(await store.ongoingGames(), [
+    { gameId: "ongoing", channelId: "9" },
+  ]);
+});

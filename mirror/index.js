@@ -8,7 +8,7 @@ const { setImmediate: nextTurn } = require("timers/promises");
 const { gameEvents } = require("../events");
 const paths = require("../paths");
 const { getGameData, setLiveLink } = require("../util");
-const { buildGame } = require("./build");
+const { buildGame, isHiddenWhileOngoing } = require("./build");
 const { loadConfig } = require("./config");
 const { createQueue } = require("./queue");
 const { openStore } = require("./store");
@@ -135,12 +135,12 @@ function findGames(onError) {
 }
 
 // Where the app shows a channel's current game as it's played, or "" if it
-// doesn't: its guild isn't mirrored, or it's blind
+// doesn't: its guild isn't mirrored, or it's hidden
 function appLink(config, channelId, gameId) {
   const discord = readDiscordFile(discordFile(channelId));
   if (!discord || !Object.hasOwn(config.guilds, discord.guildId)) return "";
   const gameData = getGameData({ channelId });
-  if (gameData?.gameId !== gameId || gameData.blind) return "";
+  if (gameData?.gameId !== gameId || isHiddenWhileOngoing(gameData)) return "";
   return `${config.appUrl}/g/${gameId}`;
 }
 
@@ -154,10 +154,16 @@ async function prepareChannel(channelId) {
 }
 
 // Start mirroring. null, with nothing started, when there's no config or it
-// can't be used. onError and setTimeout are for tests.
+// can't be used. log, onError and setTimeout are for tests.
 function start(
   client,
-  { config, store, onError = console.error, setTimeout } = {},
+  {
+    config,
+    store,
+    log = console.log,
+    onError = console.error,
+    setTimeout,
+  } = {},
 ) {
   try {
     if (config === undefined) config = loadConfig();
@@ -167,6 +173,7 @@ function start(
     onError(err);
     return null;
   }
+  log(`Mirroring to ${store.collection}`);
 
   let isStopped = false;
   const queue = createQueue({
@@ -180,9 +187,28 @@ function start(
     onError,
   });
 
+  // The games pushed so far, until catchUp is done with them
+  let pushed = new Set();
+
   function push({ channelId, gameId }) {
     // The oldest games have no ID, and so no PTN file
-    if (gameId) queue.push(gameId, { channelId, gameId });
+    if (!gameId) return;
+    pushed?.add(gameId);
+    queue.push(gameId, { channelId, gameId });
+  }
+
+  // A game that was cancelled, deleted or rematched may have lost its last job
+  // to a restart. No channel names it any more, but it's stored as ongoing.
+  async function catchUp() {
+    try {
+      const games = await store.ongoingGames();
+      if (isStopped) return;
+      games.filter(({ gameId }) => !pushed.has(gameId)).forEach(push);
+    } catch (err) {
+      onError(err);
+    } finally {
+      pushed = null;
+    }
   }
 
   lookUpChannel = (channelId) => resolveDiscord(client, channelId, onError);
@@ -191,6 +217,9 @@ function start(
   }
   gameEvents.on("changed", push);
   findGames(onError).forEach(push);
+  const caughtUp = catchUp().catch(() => {
+    // onError threw, so there's nowhere left to report it
+  });
 
   return {
     // Writes already under way finish; nothing else is written or retried
@@ -200,7 +229,11 @@ function start(
       lookUpChannel = null;
       setLiveLink(null);
     },
-    idle: queue.idle,
+    // Resolves once the start's catching up and every job are done
+    async idle() {
+      await caughtUp;
+      await queue.idle();
+    },
   };
 }
 
