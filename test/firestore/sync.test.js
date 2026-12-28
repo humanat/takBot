@@ -132,3 +132,56 @@ test("games before a rematch end, keep their players and lose their channel", as
   assert.strictEqual(await stored(second), undefined);
   assert.strictEqual((await stored(gameId)).discord.exists, false);
 });
+
+test("an ending that wasn't written survives its channel's deletion", async (t) => {
+  h.useTempRoot(t);
+  const client = {
+    channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+  };
+  const config = { projectId, collectionPrefix: "d_", guilds: { g1: {} } };
+  const store = openStore(config);
+  const ann = h.fakeMember("111", "Ann");
+
+  // One game is stored while it's played, the other never is
+  const games = ["900", "901"].map((channelId) => {
+    const channel = h.fakeChannel(channelId, "Ann-🆚-Bob");
+    const { gameId } = h.seedGame(channel, { flatCounts: false });
+    const sync = () =>
+      syncGame({ store, config, client }, { channelId, gameId });
+    const read = async () => {
+      const ref = db.collection("d_gamesPublic").doc(gameId);
+      const [game, root] = await db.getAll(
+        ref,
+        ref.collection("branches").doc("root"),
+      );
+      return { game: game.data(), root: root.data() };
+    };
+    return { channel, sync, read };
+  });
+  const [stored, unstored] = games;
+  await h.play(stored.channel, ["a1", "e5"]);
+  await stored.sync();
+
+  for (const { channel, sync } of games) {
+    await resign.execute(h.interaction(channel, ann));
+    util.removeChannelFolder(channel);
+    await sync();
+  }
+
+  const { game, root } = await stored.read();
+  assert.strictEqual(game.state.hasEnded, true);
+  assert.strictEqual(game.state.result, "0-1");
+  assert.deepStrictEqual(game.config.discordIds, ["111", "222"]);
+  assert.strictEqual(game.config.flatCounts, false);
+  assert.deepStrictEqual(game.discord, {
+    guildId: "g1",
+    channelId: "900",
+    parentId: "500",
+    exists: false,
+  });
+  assert.strictEqual(root.plies.length, 2);
+  assert.deepStrictEqual(await unstored.read(), {
+    game: undefined,
+    root: undefined,
+  });
+});

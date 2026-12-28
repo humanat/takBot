@@ -104,8 +104,50 @@ test("writeGameKeepingPlayers keeps only the stored players", async () => {
   assert.deepStrictEqual(second.game.config.discordIds, [null, null]);
 });
 
-test("writeGameKeepingPlayers writes a new game as given", async () => {
+test("writeGameKeepingPlayers keeps the stored board preferences", async () => {
+  const store = openTestStore();
+  const first = documents();
+  first.game.config = {
+    discordIds: ["111", "222"],
+    flatCounts: false,
+    showRoads: false,
+  };
+  await store.writeGame("prefs", first);
+
+  const second = documents({ discord: { channelId: "9", exists: true } });
+  second.game.config = { discordIds: [null, null] };
+  await store.writeGameKeepingPlayers("prefs", second);
+  assert.deepStrictEqual((await read("prefs")).game.config, first.game.config);
+});
+
+test("writeGameKeepingPlayers keeps a stored channel, as gone", async () => {
+  const store = openTestStore();
+  const discord = { guildId: "g1", channelId: "9", exists: true };
+  const first = documents({ discord, plies: ["a1"] });
+  first.game.config = { discordIds: ["111", "222"] };
+  await store.writeGame("kept-channel", first);
+
+  const second = documents();
+  second.game.config = { discordIds: [null, null] };
+  await store.writeGameKeepingPlayers("kept-channel", second);
+  const { game, root } = await read("kept-channel");
+  assert.deepStrictEqual(game.discord, { ...discord, exists: false });
+  assert.deepStrictEqual(game.config, first.game.config);
+  assert.deepStrictEqual(root.plies, second.root.plies);
+});
+
+test("writeGameKeepingPlayers leaves out a new game with no channel", async () => {
   const written = documents();
+  written.game.config = { discordIds: [null, null] };
+  await openTestStore().writeGameKeepingPlayers("never-stored", written);
+  assert.deepStrictEqual(await read("never-stored"), {
+    game: undefined,
+    root: undefined,
+  });
+});
+
+test("writeGameKeepingPlayers writes a new game as given", async () => {
+  const written = documents({ discord: { channelId: "9", exists: true } });
   written.game.config = { discordIds: [null, null] };
   await openTestStore().writeGameKeepingPlayers("kept-new", written);
 

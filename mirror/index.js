@@ -33,7 +33,8 @@ async function resolveDiscord(client, channelId, onError = console.error) {
   let channel;
   try {
     channel = await client.channels.fetch(channelId);
-  } catch {
+  } catch (err) {
+    onError(err);
     return null;
   }
   if (!channel?.guildId) return null;
@@ -65,7 +66,21 @@ async function syncGame(
     if (isChannelGone()) await store.markChannelGone(channelId);
     return;
   }
+
+  function build(source) {
+    try {
+      return buildGame({ gameId, ...source });
+    } catch (err) {
+      // Trying again won't make the file readable; its next change might
+      onError(err);
+      return null;
+    }
+  }
+
   if (isChannelGone()) {
+    // Its ending may not have been written before the channel was deleted
+    const documents = build({ channelId: null, discord: null });
+    if (documents) await store.writeGameKeepingPlayers(gameId, documents);
     await store.markChannelGone(channelId);
     return;
   }
@@ -76,18 +91,10 @@ async function syncGame(
   const currentId = getGameData({ channelId })?.gameId;
   if (!currentId) return;
 
-  let documents;
-  try {
-    documents = buildGame({
-      gameId,
-      channelId,
-      discord: { ...discord, channelId, exists: true },
-    });
-  } catch (err) {
-    // Trying again won't make the file readable; its next change might
-    onError(err);
-    return;
-  }
+  const documents = build({
+    channelId,
+    discord: { ...discord, channelId, exists: true },
+  });
   if (!documents) return;
   if (currentId === gameId) {
     await store.writeGame(gameId, documents);
@@ -95,6 +102,9 @@ async function syncGame(
     // A rematch has given the channel to a newer game, so this one has ended
     await store.writeGameKeepingPlayers(gameId, documents);
   }
+  // Deleted during the write, the channel may have been marked gone before
+  // this game said that it exists
+  if (isChannelGone()) await store.markChannelGone(channelId);
 }
 
 // A job for every game a channel has

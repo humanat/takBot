@@ -204,23 +204,36 @@ test("a game in another guild isn't mirrored", async (t) => {
 
 test("a game whose guild can't be established isn't mirrored", async (t) => {
   h.useTempRoot(t);
-  const { channel } = seed();
+  seed();
   const fetches = [
-    async () => {
-      throw new Error("Unknown Channel");
-    },
-    () => {
-      throw new Error("not ready");
-    },
-    async () => null,
-    async () => ({ parentId: null }),
+    [
+      async () => {
+        throw new Error("Unknown Channel");
+      },
+      "Unknown Channel",
+    ],
+    [
+      () => {
+        throw new Error("not ready");
+      },
+      "not ready",
+    ],
+    [async () => null],
+    [async () => ({ parentId: null })],
   ];
-  for (const fetch of fetches) {
-    const { mirror, store } = startMirror(t, { client: fakeClient(fetch) });
-    emitGameChanged(channel.id, "move", util.getGameData({ channel }).gameId);
+  for (const [fetch, message] of fetches) {
+    const { mirror, store, errors, timers } = startMirror(t, {
+      client: fakeClient(fetch),
+    });
     await mirror.idle();
     mirror.stop();
     assert.deepStrictEqual(store.calls, []);
+    // A failed fetch is reported, and not retried
+    assert.deepStrictEqual(
+      errors.map((err) => err.message),
+      message ? [message] : [],
+    );
+    assert.strictEqual(timers.length, 0);
   }
 });
 
@@ -250,13 +263,98 @@ test("a cancelled game is deleted", async (t) => {
 
 test("a deleted channel leaves an ended game, marked", async (t) => {
   h.useTempRoot(t);
-  const { channel } = seed();
+  const { channel, gameId } = seed();
   await resign.execute(h.interaction(channel, ann()));
   const { mirror, store } = startMirror(t);
   await mirror.idle();
   util.removeChannelFolder(channel);
   await mirror.idle();
+  // Its ending goes too, in case it was never written
+  const documents = buildGame({ gameId, channelId: null, discord: null });
+  assert.strictEqual(documents.game.state.result, "0-1");
+  assert.deepStrictEqual(store.calls.slice(1), [
+    ["writeGameKeepingPlayers", gameId, documents],
+    ["markChannelGone", "900"],
+  ]);
+});
+
+test("a deleted channel is marked though its game can't be built", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  fs.rmSync(paths.channelDir(channel.id), { recursive: true });
+  const file = paths.ptnFile(gameId);
+  const store = fakeStore();
+  const errors = [];
+  const sync = () =>
+    mirrorModule.syncGame(
+      {
+        store,
+        config,
+        client: fakeClient(),
+        onError: (err) => errors.push(err.message),
+      },
+      { channelId: "900", gameId },
+    );
+
+  // Never finished
+  await sync();
+  assert.deepStrictEqual(store.calls, [["markChannelGone", "900"]]);
+  assert.deepStrictEqual(errors, []);
+
+  fs.appendFileSync(file, " nonsense");
+  await sync();
   assert.deepStrictEqual(store.calls.slice(1), [["markChannelGone", "900"]]);
+  assert.deepStrictEqual(errors, ["Unreadable PTN: nonsense"]);
+});
+
+test("a write that lands after its channel was deleted is marked", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  await resign.execute(h.interaction(channel, ann()));
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const store = fakeStore({
+    writeGame: (id) => (id === gameId ? held : undefined),
+  });
+  const { mirror } = startMirror(t, { store });
+  await settle();
+  await rematch.execute(h.interaction(channel, ann()));
+  const second = util.getGameData({ channel }).gameId;
+  await settle();
+  util.removeChannelFolder(channel);
+  await settle();
+  assert.deepStrictEqual(store.calls.slice(-2), [
+    ["deleteGame", second],
+    ["markChannelGone", "900"],
+  ]);
+
+  const count = store.calls.length;
+  release();
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls.slice(count), [
+    ["markChannelGone", "900"],
+  ]);
+});
+
+test("so is a late write of a game before a rematch", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  await resign.execute(h.interaction(channel, ann()));
+  await rematch.execute(h.interaction(channel, ann()));
+  const store = fakeStore({
+    writeGameKeepingPlayers: () => util.removeChannelFolder(channel),
+  });
+  await mirrorModule.syncGame(
+    { store, config, client: fakeClient() },
+    { channelId: "900", gameId },
+  );
+  assert.deepStrictEqual(
+    store.calls.map(([method, id]) => [method, id]),
+    [
+      ["writeGameKeepingPlayers", gameId],
+      ["markChannelGone", "900"],
+    ],
+  );
 });
 
 test("a deleted channel takes its ongoing game with it, and marks the rest", async (t) => {

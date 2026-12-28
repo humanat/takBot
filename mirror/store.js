@@ -26,6 +26,21 @@ function openDatabase({ projectId, credentials }) {
   return db;
 }
 
+// What takBot's files say of a game only while its channel is on it
+const CHANNEL_CONFIG = ["discordIds", "flatCounts", "stackCounts", "showRoads"];
+
+// The game to write over the stored one, keeping what its files no longer say
+function keepStored(game, stored) {
+  const config = { ...game.config };
+  for (const key of CHANNEL_CONFIG) {
+    if (stored.config?.[key] !== undefined) config[key] = stored.config[key];
+  }
+  // Written without a channel, it's a game whose channel is gone
+  const discord =
+    game.discord || (stored.discord && { ...stored.discord, exists: false });
+  return { ...game, config, discord: discord || null };
+}
+
 function openStore(config) {
   if (!process.env.FIRESTORE_EMULATOR_HOST && !config.credentials) {
     throw new Error("mirror.json: credentials is required");
@@ -46,16 +61,15 @@ function openStore(config) {
       await db.batch().set(ref.game, game).set(ref.root, root).commit();
     },
 
-    // For a game whose channel has gone on to a rematch: takBot's files no
-    // longer say who its players were, so the IDs already stored are kept
+    // For a game whose channel has gone on to a rematch or been deleted. One
+    // with no channel is written only over a stored game: if there's none, it
+    // was never established that its guild is mirrored.
     async writeGameKeepingPlayers(gameId, { game, root }) {
       const ref = refs(gameId);
       await db.runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref.game);
-        const discordIds = snapshot.get("config.discordIds");
-        const kept = discordIds
-          ? { ...game, config: { ...game.config, discordIds } }
-          : game;
+        if (!snapshot.exists && !game.discord) return;
+        const kept = snapshot.exists ? keepStored(game, snapshot.data()) : game;
         transaction.set(ref.game, kept).set(ref.root, root);
       });
     },
