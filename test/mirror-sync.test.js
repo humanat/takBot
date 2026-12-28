@@ -1,0 +1,489 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const path = require("path");
+const { gameEvents, emitGameChanged } = require("../events");
+const paths = require("../paths");
+const util = require("../util");
+const h = require("./helpers");
+const { createRemoteMessage, runRemote } = require("../remote");
+const { startGame } = require("../commands/tak");
+const undo = require("../commands/undo");
+const draw = require("../commands/draw");
+const resign = require("../commands/resign");
+const rematch = require("../commands/rematch");
+const end = require("../commands/end");
+const { buildGame } = require("../mirror/build");
+const mirrorModule = require("../mirror");
+
+const ann = () => h.fakeMember("111", "Ann");
+const bob = () => h.fakeMember("222", "Bob");
+const config = { guilds: { g1: {} } };
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+// Records its calls as [method, gameId, documents]
+function fakeStore(overrides = {}) {
+  const calls = [];
+  const store = { calls };
+  for (const method of ["writeGame", "markChannelGone", "deleteGame"]) {
+    store[method] = async (...args) => {
+      calls.push([method, ...args]);
+      return overrides[method]?.(...args);
+    };
+  }
+  return store;
+}
+
+function fakeClient(fetch = async () => ({ guildId: "g1", parentId: "p1" })) {
+  const fetched = [];
+  return {
+    fetched,
+    channels: {
+      fetch(id) {
+        fetched.push(id);
+        return fetch(id);
+      },
+    },
+  };
+}
+
+// Start the mirror for one test, failing it on an unhandled rejection. Retry
+// timers are recorded in `timers`, and only fired by the test.
+function startMirror(t, options = {}) {
+  const store = options.store || fakeStore();
+  const client = options.client || fakeClient();
+  const errors = [];
+  const timers = [];
+  const mirror = mirrorModule.start(client, {
+    config,
+    store,
+    onError: (err) => errors.push(err),
+    setTimeout: (callback) => void timers.push(callback),
+  });
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(async () => {
+    mirror.stop();
+    await settle();
+    process.off("unhandledRejection", onUnhandled);
+    assert.deepStrictEqual(unhandled, []);
+  });
+  return { mirror, store, client, errors, timers };
+}
+
+function seed(channelId = "900", overrides = {}) {
+  const channel = h.fakeChannel(channelId, "Ann-🆚-Bob");
+  const { gameId } = h.seedGame(channel, overrides);
+  return { channel, gameId };
+}
+
+const expected = (gameId, channelId) =>
+  buildGame({
+    gameId,
+    channelId,
+    discord: { guildId: "g1", channelId, parentId: "p1", exists: true },
+  });
+
+const moveRemotely = (channel, member, ply) =>
+  runRemote(
+    (msg) => util.handleMove(msg, ply),
+    createRemoteMessage({ channel, member }),
+  );
+
+test("each change writes the game as it then is", async (t) => {
+  h.useTempRoot(t);
+  const { mirror, store, errors } = startMirror(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  const { gameId } = await runRemote(
+    (msg) => startGame(msg, bob(), { color: "white", size: 5 }),
+    createRemoteMessage({ channel: home, member: ann() }),
+  );
+  const channel = home.createdThreads[0];
+
+  const actions = [
+    async () => {},
+    () => h.play(channel, ["a1"]),
+    () => undo.execute(h.interaction(channel, ann())),
+    () => draw.execute(h.interaction(channel, ann())),
+    () => resign.execute(h.interaction(channel, bob())),
+  ];
+  const states = [];
+  for (const [index, action] of actions.entries()) {
+    await action();
+    await mirror.idle();
+    assert.strictEqual(store.calls.length, index + 1);
+    const documents = expected(gameId, channel.id);
+    assert.ok(documents);
+    assert.deepStrictEqual(store.calls.at(-1), [
+      "writeGame",
+      gameId,
+      documents,
+    ]);
+    const { plyIndex, drawOffer, result } = documents.game.state;
+    states.push([plyIndex, drawOffer, result]);
+  }
+  assert.deepStrictEqual(states, [
+    [0, null, ""],
+    [1, null, ""],
+    [0, null, ""],
+    [0, 1, ""],
+    [0, null, "1-0"],
+  ]);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a channel's guild is fetched once and kept", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  const { mirror, client } = startMirror(t);
+  await mirror.idle();
+  await h.play(channel, ["a1"]);
+  await mirror.idle();
+  assert.deepStrictEqual(client.fetched, ["900"]);
+  const file = path.join(paths.channelDir("900"), "meta", "discord.json");
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+    guildId: "g1",
+    parentId: "p1",
+  });
+
+  const other = fakeClient();
+  assert.deepStrictEqual(await mirrorModule.resolveDiscord(other, "900"), {
+    guildId: "g1",
+    parentId: "p1",
+  });
+  assert.deepStrictEqual(other.fetched, []);
+});
+
+test("an unreadable discord.json is fetched again", async (t) => {
+  h.useTempRoot(t);
+  seed();
+  const file = path.join(paths.channelDir("900"), "meta", "discord.json");
+  fs.writeFileSync(file, "{");
+  const discord = { guildId: "g1", parentId: "p1" };
+  assert.deepStrictEqual(
+    await mirrorModule.resolveDiscord(fakeClient(), "900"),
+    discord,
+  );
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, "utf8")), discord);
+});
+
+test("a channel deleted while it's fetched isn't brought back", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  const client = fakeClient(async () => {
+    util.removeChannelFolder(channel);
+    return { guildId: "g1", parentId: "p1" };
+  });
+  assert.strictEqual(await mirrorModule.resolveDiscord(client, "900"), null);
+  assert.strictEqual(fs.existsSync(paths.channelDir("900")), false);
+});
+
+test("a game in another guild isn't mirrored", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  // "constructor" is in every object, but isn't a listed guild
+  for (const guildId of ["g2", "constructor"]) {
+    fs.rmSync(path.join(paths.channelDir("900"), "meta", "discord.json"), {
+      force: true,
+    });
+    const client = fakeClient(async () => ({ guildId, parentId: "p1" }));
+    const { mirror, store, errors } = startMirror(t, { client });
+    await h.play(channel, [guildId === "g2" ? "a1" : "b1"]);
+    await mirror.idle();
+    mirror.stop();
+    assert.deepStrictEqual(store.calls, []);
+    assert.deepStrictEqual(errors, []);
+  }
+});
+
+test("a game whose guild can't be established isn't mirrored", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  const fetches = [
+    async () => {
+      throw new Error("Unknown Channel");
+    },
+    () => {
+      throw new Error("not ready");
+    },
+    async () => null,
+    async () => ({ parentId: null }),
+  ];
+  for (const fetch of fetches) {
+    const { mirror, store } = startMirror(t, { client: fakeClient(fetch) });
+    emitGameChanged(channel.id, "move", util.getGameData({ channel }).gameId);
+    await mirror.idle();
+    mirror.stop();
+    assert.deepStrictEqual(store.calls, []);
+  }
+});
+
+test("an ongoing blind game is written only once it ends", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed("900", { blind: true });
+  const { mirror, store } = startMirror(t);
+  await h.play(channel, ["a1"]);
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, []);
+  await resign.execute(h.interaction(channel, ann()));
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, [
+    ["writeGame", gameId, expected(gameId, "900")],
+  ]);
+});
+
+test("a cancelled game is deleted", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  const { mirror, store } = startMirror(t);
+  await mirror.idle();
+  await end.execute(h.interaction(channel, ann()));
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls.slice(1), [["deleteGame", gameId]]);
+});
+
+test("a deleted channel leaves an ended game, marked", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  await resign.execute(h.interaction(channel, ann()));
+  const { mirror, store } = startMirror(t);
+  await mirror.idle();
+  util.removeChannelFolder(channel);
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls.slice(1), [["markChannelGone", gameId]]);
+});
+
+test("a deleted channel takes its ongoing game with it", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  const { mirror, store } = startMirror(t);
+  await mirror.idle();
+  util.removeChannelFolder(channel);
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls.slice(1), [["deleteGame", gameId]]);
+});
+
+test("a rematch is written, and the old game then left alone", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  const { mirror, store } = startMirror(t);
+  await resign.execute(h.interaction(channel, ann()));
+  await mirror.idle();
+  await rematch.execute(h.interaction(channel, ann()));
+  await mirror.idle();
+  const second = util.getGameData({ channel }).gameId;
+  assert.notStrictEqual(second, gameId);
+  assert.deepStrictEqual(store.calls.at(-1), [
+    "writeGame",
+    second,
+    expected(second, "900"),
+  ]);
+
+  const count = store.calls.length;
+  emitGameChanged("900", "end", gameId);
+  await mirror.idle();
+  assert.strictEqual(store.calls.length, count);
+});
+
+test("a rematch that starts while the guild is fetched wins", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  await resign.execute(h.interaction(channel, ann()));
+  const store = fakeStore();
+  const client = fakeClient(async () => {
+    await rematch.execute(h.interaction(channel, ann()));
+    return { guildId: "g1", parentId: "p1" };
+  });
+  await mirrorModule.syncGame(
+    { store, config, client },
+    { channelId: "900", gameId },
+  );
+  assert.deepStrictEqual(store.calls, []);
+});
+
+test("a move doesn't wait for a write that never finishes", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  const store = fakeStore({ writeGame: () => new Promise(() => {}) });
+  startMirror(t, { store });
+  assert.deepStrictEqual(await moveRemotely(channel, ann(), "a1"), {
+    ok: true,
+  });
+  assert.strictEqual(channel.sent.length, 1);
+  assert.strictEqual(channel.sent[0].files.length, 1);
+  await settle();
+  assert.strictEqual(store.calls.length, 1);
+});
+
+test("a failed write leaves the move alone and is retried", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  let isOffline = true;
+  const store = fakeStore({
+    writeGame() {
+      if (isOffline) throw new Error("offline");
+    },
+  });
+  const { mirror, errors, timers } = startMirror(t, { store });
+  assert.deepStrictEqual(await moveRemotely(channel, ann(), "a1"), {
+    ok: true,
+  });
+  assert.strictEqual(channel.sent.length, 1);
+  assert.strictEqual(channel.sent[0].files.length, 1);
+  await settle();
+  assert.deepStrictEqual(
+    errors.map((err) => err.message),
+    ["offline"],
+  );
+  assert.strictEqual(timers.length, 1);
+
+  // A move made meanwhile is what the retry writes
+  await moveRemotely(channel, bob(), "e5");
+  await settle();
+  assert.strictEqual(timers.length, 1);
+  isOffline = false;
+  timers[0]();
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls.at(-1), [
+    "writeGame",
+    gameId,
+    expected(gameId, "900"),
+  ]);
+  assert.strictEqual(store.calls.at(-1)[2].root.plies.length, 2);
+});
+
+test("an unreadable game is logged, not retried", async (t) => {
+  h.useTempRoot(t);
+  const { gameId } = seed();
+  const file = paths.ptnFile(gameId);
+  const valid = fs.readFileSync(file, "utf8");
+  fs.writeFileSync(file, `${valid} nonsense`);
+  const { mirror, store, errors, timers } = startMirror(t);
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, []);
+  assert.strictEqual(errors.length, 1);
+  assert.match(errors[0].message, /Unreadable PTN: nonsense/);
+  assert.strictEqual(timers.length, 0);
+
+  fs.writeFileSync(file, valid);
+  emitGameChanged("900", "move", gameId);
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, [
+    ["writeGame", gameId, expected(gameId, "900")],
+  ]);
+  assert.strictEqual(errors.length, 1);
+});
+
+test("starting writes every game there is", async (t) => {
+  const root = h.useTempRoot(t);
+  const ongoing = seed("900");
+  const ended = seed("901");
+  await resign.execute(h.interaction(ended.channel, ann()));
+  // None of these is a game to mirror
+  fs.mkdirSync(path.join(root, "data", "902", "timers"), { recursive: true });
+  fs.writeFileSync(path.join(root, "data", "stray"), "");
+  for (const [id, contents] of [
+    ["903", "{}"],
+    ["904", "null"],
+    ["905", "{"],
+  ]) {
+    fs.mkdirSync(path.join(root, "data", id, "meta"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "data", id, "meta", "game.json"),
+      contents,
+    );
+  }
+
+  const { mirror, store, errors } = startMirror(t);
+  await mirror.idle();
+  const byId = (a, b) => (a[1] < b[1] ? -1 : 1);
+  assert.deepStrictEqual(
+    [...store.calls].sort(byId),
+    [
+      ["writeGame", ongoing.gameId, expected(ongoing.gameId, "900")],
+      ["writeGame", ended.gameId, expected(ended.gameId, "901")],
+    ].sort(byId),
+  );
+  // Only the damaged file is worth a mention
+  assert.strictEqual(errors.length, 1);
+});
+
+test("starting without a data folder is fine", async (t) => {
+  const root = h.useTempRoot(t);
+  fs.rmdirSync(path.join(root, "data"));
+  const { mirror, errors } = startMirror(t);
+  await mirror.idle();
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a change to a game without an ID is ignored", async (t) => {
+  h.useTempRoot(t);
+  const { mirror, store, errors } = startMirror(t);
+  emitGameChanged("900", "move", undefined);
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, []);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("stopping ends the listening and the retries", async (t) => {
+  h.useTempRoot(t);
+  const { gameId } = seed();
+  const before = gameEvents.listenerCount("changed");
+  const store = fakeStore({
+    writeGame() {
+      throw new Error("offline");
+    },
+  });
+  const { mirror, timers } = startMirror(t, { store });
+  assert.strictEqual(gameEvents.listenerCount("changed"), before + 1);
+  await settle();
+  assert.strictEqual(timers.length, 1);
+
+  mirror.stop();
+  assert.strictEqual(gameEvents.listenerCount("changed"), before);
+  emitGameChanged("900", "move", gameId);
+  timers[0]();
+  await mirror.idle();
+  assert.strictEqual(store.calls.length, 1);
+  assert.strictEqual(timers.length, 1);
+});
+
+test("without a config nothing is started", () => {
+  const before = gameEvents.listenerCount("changed");
+  assert.strictEqual(mirrorModule.start(fakeClient(), { config: null }), null);
+  assert.strictEqual(gameEvents.listenerCount("changed"), before);
+});
+
+test("a config or store that can't be opened is logged", (t) => {
+  const { FIRESTORE_EMULATOR_HOST } = process.env;
+  delete process.env.FIRESTORE_EMULATOR_HOST;
+  t.after(() => {
+    if (FIRESTORE_EMULATOR_HOST) {
+      process.env.FIRESTORE_EMULATOR_HOST = FIRESTORE_EMULATOR_HOST;
+    }
+  });
+  const before = gameEvents.listenerCount("changed");
+  const errors = [];
+  const onError = (err) => errors.push(err.message);
+
+  const readFileSync = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (file, ...args) =>
+    path.basename(String(file)) === "mirror.json"
+      ? "{"
+      : readFileSync(file, ...args),
+  );
+  assert.strictEqual(mirrorModule.start(fakeClient(), { onError }), null);
+  mock.mock.restore();
+  assert.match(errors[0], /^mirror\.json: invalid JSON/);
+
+  assert.strictEqual(
+    mirrorModule.start(fakeClient(), {
+      config: { projectId: "demo-takbot", guilds: {} },
+      onError,
+    }),
+    null,
+  );
+  assert.strictEqual(errors[1], "mirror.json: credentials is required");
+  assert.strictEqual(gameEvents.listenerCount("changed"), before);
+});

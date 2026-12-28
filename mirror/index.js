@@ -1,0 +1,160 @@
+// Mirrors takBot's games into Firestore, in the background: each change, and
+// on startup everything there is. A job only names a game; what's written is
+// read from takBot's files when the job runs, so a late job writes the latest
+// state rather than an old one.
+const fs = require("fs");
+const path = require("path");
+const { setImmediate: nextTurn } = require("timers/promises");
+const { gameEvents } = require("../events");
+const paths = require("../paths");
+const { getGameData } = require("../util");
+const { buildGame } = require("./build");
+const { loadConfig } = require("./config");
+const { createQueue } = require("./queue");
+const { openStore } = require("./store");
+
+function readDiscordFile(file) {
+  try {
+    const { guildId, parentId } = JSON.parse(fs.readFileSync(file, "utf8"));
+    return guildId ? { guildId, parentId } : null;
+  } catch {
+    // Absent or damaged: it's fetched again
+    return null;
+  }
+}
+
+// The channel's guild and parent, from its folder or else from Discord. null
+// when the channel can't be fetched, isn't in a guild or has no folder.
+async function resolveDiscord(client, channelId, onError = console.error) {
+  const file = path.join(paths.channelDir(channelId), "meta", "discord.json");
+  const saved = readDiscordFile(file);
+  if (saved) return saved;
+
+  let channel;
+  try {
+    channel = await client.channels.fetch(channelId);
+  } catch {
+    return null;
+  }
+  if (!channel?.guildId) return null;
+  const discord = {
+    guildId: channel.guildId,
+    parentId: channel.parentId ?? null,
+  };
+
+  try {
+    // Never makes the folder: it may have been deleted during the fetch
+    fs.writeFileSync(file, JSON.stringify(discord));
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    onError(err);
+  }
+  return discord;
+}
+
+// Bring one game's documents up to date with takBot's files. Rejects only
+// when the store does, so that only that is retried.
+async function syncGame(
+  { store, config, client, onError = console.error },
+  { channelId, gameId },
+) {
+  if (!fs.existsSync(paths.ptnFile(gameId))) {
+    return store.deleteGame(gameId);
+  }
+  if (!fs.existsSync(paths.channelDir(channelId))) {
+    return store.markChannelGone(gameId);
+  }
+  // A rematch gives the channel to a newer game
+  const isCurrent = () => getGameData({ channelId })?.gameId === gameId;
+  if (!isCurrent()) return;
+
+  const discord = await resolveDiscord(client, channelId, onError);
+  if (!discord || !Object.hasOwn(config.guilds, discord.guildId)) return;
+  // Again, as one may have started in the meantime
+  if (!isCurrent()) return;
+
+  let documents;
+  try {
+    documents = buildGame({
+      gameId,
+      channelId,
+      discord: { ...discord, channelId, exists: true },
+    });
+  } catch (err) {
+    // Trying again won't make the file readable; its next change might
+    onError(err);
+    return;
+  }
+  if (documents) await store.writeGame(gameId, documents);
+}
+
+// A job for every game a channel has
+function findGames(onError) {
+  const dataDir = path.join(paths.getRoot(), "data");
+  let channelIds;
+  try {
+    channelIds = fs.readdirSync(dataDir);
+  } catch (err) {
+    if (err.code !== "ENOENT") onError(err);
+    return [];
+  }
+
+  const jobs = [];
+  for (const channelId of channelIds) {
+    try {
+      const file = path.join(dataDir, channelId, "meta", "game.json");
+      const gameId = JSON.parse(fs.readFileSync(file, "utf8"))?.gameId;
+      if (gameId) jobs.push({ channelId, gameId });
+    } catch (err) {
+      if (!["ENOENT", "ENOTDIR"].includes(err.code)) onError(err);
+    }
+  }
+  return jobs;
+}
+
+// Start mirroring. null, with nothing started, when there's no config or it
+// can't be used. onError and setTimeout are for tests.
+function start(
+  client,
+  { config, store, onError = console.error, setTimeout } = {},
+) {
+  try {
+    if (config === undefined) config = loadConfig();
+    if (!config) return null;
+    store = store || openStore(config);
+  } catch (err) {
+    onError(err);
+    return null;
+  }
+
+  let isStopped = false;
+  const queue = createQueue({
+    async run(job) {
+      // Leaves the Discord action that made the change to go on first
+      await nextTurn();
+      if (isStopped) return;
+      await syncGame({ store, config, client, onError }, job);
+    },
+    setTimeout,
+    onError,
+  });
+
+  function push({ channelId, gameId }) {
+    // The oldest games have no ID, and so no PTN file
+    if (gameId) queue.push(gameId, { channelId, gameId });
+  }
+
+  gameEvents.on("changed", push);
+  findGames(onError).forEach(push);
+
+  return {
+    // Writes already under way finish; nothing else is written or retried
+    stop() {
+      isStopped = true;
+      gameEvents.off("changed", push);
+    },
+    idle: queue.idle,
+  };
+}
+
+module.exports = { resolveDiscord, syncGame, start };

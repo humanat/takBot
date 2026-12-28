@@ -24,12 +24,18 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
   }
 
   const config = { collectionPrefix: "", guilds: {}, appUrl: null, ...parsed };
-  if (!config.projectId) {
-    throw invalid("projectId is missing");
+  if (typeof config.projectId !== "string" || !config.projectId) {
+    throw invalid("projectId is missing or not a string");
+  }
+  if (typeof config.collectionPrefix !== "string") {
+    throw invalid("collectionPrefix must be a string");
   }
   // It becomes part of a collection's name, where a "/" would change the path
   if (!/^[A-Za-z0-9_]*$/.test(config.collectionPrefix)) {
     throw invalid("collectionPrefix may only have letters, digits and _");
+  }
+  if (Object.prototype.toString.call(config.guilds) !== "[object Object]") {
+    throw invalid("guilds must be an object");
   }
   return config;
 }

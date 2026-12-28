@@ -27,6 +27,9 @@ function openDatabase({ projectId, credentials }) {
 }
 
 function openStore(config) {
+  if (!process.env.FIRESTORE_EMULATOR_HOST && !config.credentials) {
+    throw new Error("mirror.json: credentials is required");
+  }
   const db = openDatabase(config);
   const collection = `${config.collectionPrefix || ""}gamesPublic`;
 

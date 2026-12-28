@@ -67,6 +67,16 @@ client.on(Discord.Events.ClientReady, () => {
   });
 });
 
+// Once the timers are restored, mirror the games if there's a mirror.json. A
+// handler of its own, as the one above returns early when there's no data yet.
+client.on(Discord.Events.ClientReady, () => {
+  try {
+    require("./mirror").start(client);
+  } catch (err) {
+    console.error("The mirror didn't start:", err);
+  }
+});
+
 client.on(Discord.Events.InteractionCreate, async (interaction) => {
   if (interaction.isAutocomplete()) {
     // Handle autocomplete
