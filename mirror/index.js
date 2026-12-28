@@ -58,20 +58,23 @@ async function syncGame(
   { store, config, client, onError = console.error },
   { channelId, gameId },
 ) {
+  const isChannelGone = () => !fs.existsSync(paths.channelDir(channelId));
   if (!fs.existsSync(paths.ptnFile(gameId))) {
-    return store.deleteGame(gameId);
+    await store.deleteGame(gameId);
+    // The channel's earlier games are kept, though it's gone
+    if (isChannelGone()) await store.markChannelGone(channelId);
+    return;
   }
-  if (!fs.existsSync(paths.channelDir(channelId))) {
-    return store.markChannelGone(gameId);
+  if (isChannelGone()) {
+    await store.markChannelGone(channelId);
+    return;
   }
-  // A rematch gives the channel to a newer game
-  const isCurrent = () => getGameData({ channelId })?.gameId === gameId;
-  if (!isCurrent()) return;
 
   const discord = await resolveDiscord(client, channelId, onError);
   if (!discord || !Object.hasOwn(config.guilds, discord.guildId)) return;
-  // Again, as one may have started in the meantime
-  if (!isCurrent()) return;
+  // Read only now, as a rematch may have started during the fetch
+  const currentId = getGameData({ channelId })?.gameId;
+  if (!currentId) return;
 
   let documents;
   try {
@@ -85,7 +88,13 @@ async function syncGame(
     onError(err);
     return;
   }
-  if (documents) await store.writeGame(gameId, documents);
+  if (!documents) return;
+  if (currentId === gameId) {
+    await store.writeGame(gameId, documents);
+  } else {
+    // A rematch has given the channel to a newer game, so this one has ended
+    await store.writeGameKeepingPlayers(gameId, documents);
+  }
 }
 
 // A job for every game a channel has

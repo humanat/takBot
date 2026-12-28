@@ -5,9 +5,11 @@ const h = require("../helpers");
 const { createRemoteMessage, runRemote } = require("../../remote");
 const { startGame } = require("../../commands/tak");
 const undo = require("../../commands/undo");
+const rematch = require("../../commands/rematch");
 const resign = require("../../commands/resign");
 const { buildGame } = require("../../mirror/build");
-const { start } = require("../../mirror");
+const { start, syncGame } = require("../../mirror");
+const { openStore } = require("../../mirror/store");
 
 const projectId = "demo-takbot";
 let db;
@@ -86,4 +88,47 @@ test("a game played in Discord is in Firestore", async (t) => {
   await resign.execute(h.interaction(channel, ann));
   await check(["a1"], "0-1");
   assert.strictEqual(util.isGameOngoing({ channel }), false);
+});
+
+test("games before a rematch end, keep their players and lose their channel", async (t) => {
+  h.useTempRoot(t);
+  const client = {
+    channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+  };
+  const config = { projectId, collectionPrefix: "r_", guilds: { g1: {} } };
+  const store = openStore(config);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const { gameId } = h.seedGame(channel);
+  const sync = (id) =>
+    syncGame({ store, config, client }, { channelId: "900", gameId: id });
+  const stored = async (id) =>
+    (await db.collection("r_gamesPublic").doc(id).get()).data();
+
+  await h.play(channel, ["a1", "e5"]);
+  await sync(gameId);
+  assert.strictEqual((await stored(gameId)).state.hasEnded, false);
+
+  // The end isn't written before the rematch starts
+  await resign.execute(h.interaction(channel, h.fakeMember("111", "Ann")));
+  await rematch.execute(h.interaction(channel, h.fakeMember("111", "Ann")));
+  const second = util.getGameData({ channel }).gameId;
+  await sync(second);
+  await sync(gameId);
+
+  const old = await stored(gameId);
+  assert.strictEqual(old.state.hasEnded, true);
+  assert.strictEqual(old.state.result, "0-1");
+  assert.strictEqual(old.tags.result, "0-1");
+  assert.deepStrictEqual(old.config.discordIds, ["111", "222"]);
+  assert.strictEqual(old.discord.exists, true);
+  assert.deepStrictEqual((await stored(second)).config.discordIds, [
+    "222",
+    "111",
+  ]);
+
+  // The channel is deleted during the rematch
+  util.removeChannelFolder(channel);
+  await sync(second);
+  assert.strictEqual(await stored(second), undefined);
+  assert.strictEqual((await stored(gameId)).discord.exists, false);
 });

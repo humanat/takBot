@@ -46,13 +46,32 @@ function openStore(config) {
       await db.batch().set(ref.game, game).set(ref.root, root).commit();
     },
 
-    async markChannelGone(gameId) {
-      const { game } = refs(gameId);
+    // For a game whose channel has gone on to a rematch: takBot's files no
+    // longer say who its players were, so the IDs already stored are kept
+    async writeGameKeepingPlayers(gameId, { game, root }) {
+      const ref = refs(gameId);
       await db.runTransaction(async (transaction) => {
-        const snapshot = await transaction.get(game);
-        if (snapshot.exists && snapshot.get("discord")) {
-          transaction.update(game, { "discord.exists": false });
-        }
+        const snapshot = await transaction.get(ref.game);
+        const discordIds = snapshot.get("config.discordIds");
+        const kept = discordIds
+          ? { ...game, config: { ...game.config, discordIds } }
+          : game;
+        transaction.set(ref.game, kept).set(ref.root, root);
+      });
+    },
+
+    // Marks every game played in the channel, those before a rematch included
+    async markChannelGone(channelId) {
+      const query = db
+        .collection(collection)
+        .where("discord.channelId", "==", channelId);
+      await db.runTransaction(async (transaction) => {
+        const { docs } = await transaction.get(query);
+        docs
+          .filter((game) => game.get("discord.exists") === true)
+          .forEach(({ ref }) =>
+            transaction.update(ref, { "discord.exists": false }),
+          );
       });
     },
 

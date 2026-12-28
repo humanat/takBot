@@ -25,7 +25,12 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 function fakeStore(overrides = {}) {
   const calls = [];
   const store = { calls };
-  for (const method of ["writeGame", "markChannelGone", "deleteGame"]) {
+  for (const method of [
+    "writeGame",
+    "writeGameKeepingPlayers",
+    "markChannelGone",
+    "deleteGame",
+  ]) {
     store[method] = async (...args) => {
       calls.push([method, ...args]);
       return overrides[method]?.(...args);
@@ -245,26 +250,29 @@ test("a cancelled game is deleted", async (t) => {
 
 test("a deleted channel leaves an ended game, marked", async (t) => {
   h.useTempRoot(t);
-  const { channel, gameId } = seed();
+  const { channel } = seed();
   await resign.execute(h.interaction(channel, ann()));
   const { mirror, store } = startMirror(t);
   await mirror.idle();
   util.removeChannelFolder(channel);
   await mirror.idle();
-  assert.deepStrictEqual(store.calls.slice(1), [["markChannelGone", gameId]]);
+  assert.deepStrictEqual(store.calls.slice(1), [["markChannelGone", "900"]]);
 });
 
-test("a deleted channel takes its ongoing game with it", async (t) => {
+test("a deleted channel takes its ongoing game with it, and marks the rest", async (t) => {
   h.useTempRoot(t);
   const { channel, gameId } = seed();
   const { mirror, store } = startMirror(t);
   await mirror.idle();
   util.removeChannelFolder(channel);
   await mirror.idle();
-  assert.deepStrictEqual(store.calls.slice(1), [["deleteGame", gameId]]);
+  assert.deepStrictEqual(store.calls.slice(1), [
+    ["deleteGame", gameId],
+    ["markChannelGone", "900"],
+  ]);
 });
 
-test("a rematch is written, and the old game then left alone", async (t) => {
+test("a late job for a game before a rematch still writes its end", async (t) => {
   h.useTempRoot(t);
   const { channel, gameId } = seed();
   const { mirror, store } = startMirror(t);
@@ -283,10 +291,42 @@ test("a rematch is written, and the old game then left alone", async (t) => {
   const count = store.calls.length;
   emitGameChanged("900", "end", gameId);
   await mirror.idle();
-  assert.strictEqual(store.calls.length, count);
+  assert.deepStrictEqual(store.calls.slice(count), [
+    ["writeGameKeepingPlayers", gameId, expected(gameId, "900")],
+  ]);
+  const { state } = store.calls.at(-1)[2].game;
+  assert.strictEqual(state.hasEnded, true);
+  assert.strictEqual(state.result, "0-1");
 });
 
-test("a rematch that starts while the guild is fetched wins", async (t) => {
+test("a final write that fails is retried after a rematch", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  let isOffline = false;
+  const store = fakeStore({
+    writeGame() {
+      if (isOffline) throw new Error("offline");
+    },
+  });
+  const { mirror, timers } = startMirror(t, { store });
+  await mirror.idle();
+  isOffline = true;
+  await resign.execute(h.interaction(channel, ann()));
+  await settle();
+  isOffline = false;
+  await rematch.execute(h.interaction(channel, ann()));
+  await settle();
+  assert.strictEqual(timers.length, 1);
+  timers[0]();
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls.at(-1), [
+    "writeGameKeepingPlayers",
+    gameId,
+    expected(gameId, "900"),
+  ]);
+});
+
+test("a rematch that starts while the guild is fetched is noticed", async (t) => {
   h.useTempRoot(t);
   const { channel, gameId } = seed();
   await resign.execute(h.interaction(channel, ann()));
@@ -295,6 +335,22 @@ test("a rematch that starts while the guild is fetched wins", async (t) => {
     await rematch.execute(h.interaction(channel, ann()));
     return { guildId: "g1", parentId: "p1" };
   });
+  await mirrorModule.syncGame(
+    { store, config, client },
+    { channelId: "900", gameId },
+  );
+  assert.deepStrictEqual(store.calls, [
+    ["writeGameKeepingPlayers", gameId, expected(gameId, "900")],
+  ]);
+});
+
+test("a game before a rematch in another guild isn't mirrored", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  await resign.execute(h.interaction(channel, ann()));
+  await rematch.execute(h.interaction(channel, ann()));
+  const store = fakeStore();
+  const client = fakeClient(async () => ({ guildId: "g2", parentId: "p1" }));
   await mirrorModule.syncGame(
     { store, config, client },
     { channelId: "900", gameId },

@@ -82,33 +82,77 @@ test("writeGame leaves out an undefined field", async () => {
   assert.strictEqual(game.state.plyIndex, 3);
 });
 
-test("markChannelGone marks a game's channel gone", async () => {
+test("writeGameKeepingPlayers keeps only the stored players", async () => {
   const store = openTestStore();
-  const discord = { channelId: "1", exists: true };
-  const written = documents({ discord });
-  await store.writeGame("channel", written);
-  await store.markChannelGone("channel");
+  const first = documents({ plies: ["a1"] });
+  first.game.config = { discordIds: ["111", "222"], playerNames: ["A", "B"] };
+  await store.writeGame("kept", first);
 
-  const { game } = await read("channel");
-  assert.deepStrictEqual(game.discord, { channelId: "1", exists: false });
-  assert.deepStrictEqual(game.state, written.game.state);
-});
+  const second = documents({ discord: { channelId: "9", exists: true } });
+  second.game.config = { discordIds: [null, null], playerNames: ["C", "D"] };
+  await store.writeGameKeepingPlayers("kept", second);
 
-test("markChannelGone leaves a game without Discord alone", async () => {
-  const store = openTestStore();
-  await store.writeGame("imported", documents());
-  await store.markChannelGone("imported");
-
-  const { game } = await read("imported");
-  assert.strictEqual(game.discord, null);
-});
-
-test("markChannelGone doesn't create a missing game", async () => {
-  await openTestStore().markChannelGone("missing");
-  assert.deepStrictEqual(await read("missing"), {
-    game: undefined,
-    root: undefined,
+  const { game, root } = await read("kept");
+  assert.deepStrictEqual(game.config, {
+    discordIds: ["111", "222"],
+    playerNames: ["C", "D"],
   });
+  assert.deepStrictEqual(game.state, second.game.state);
+  assert.deepStrictEqual(game.discord, second.game.discord);
+  assert.deepStrictEqual(root.plies, second.root.plies);
+  // What it was given is left as it was
+  assert.deepStrictEqual(second.game.config.discordIds, [null, null]);
+});
+
+test("writeGameKeepingPlayers writes a new game as given", async () => {
+  const written = documents();
+  written.game.config = { discordIds: [null, null] };
+  await openTestStore().writeGameKeepingPlayers("kept-new", written);
+
+  const { game, root } = await read("kept-new");
+  assert.deepStrictEqual(game.config, written.game.config);
+  assert.deepStrictEqual(root.plies, written.root.plies);
+});
+
+test("markChannelGone marks every game in the channel", async () => {
+  const store = openTestStore();
+  const written = documents({
+    discord: { guildId: "g1", channelId: "gone", exists: true },
+  });
+  await store.writeGame("channel-1", written);
+  await store.writeGame("channel-2", written);
+  await store.markChannelGone("gone");
+
+  for (const gameId of ["channel-1", "channel-2"]) {
+    const { game, root } = await read(gameId);
+    assert.deepStrictEqual(game.discord, {
+      guildId: "g1",
+      channelId: "gone",
+      exists: false,
+    });
+    assert.deepStrictEqual(game.state, written.game.state);
+    assert.deepStrictEqual(game.updatedAt.toDate(), written.game.updatedAt);
+    assert.deepStrictEqual(root.plies, written.root.plies);
+  }
+  // Again, with none left to mark
+  await store.markChannelGone("gone");
+});
+
+test("markChannelGone leaves other games alone", async () => {
+  const store = openTestStore();
+  const discord = { channelId: "other", exists: true };
+  await store.writeGame("imported", documents());
+  await store.writeGame("elsewhere", documents({ discord }));
+  await store.markChannelGone("gone-too");
+
+  assert.strictEqual((await read("imported")).game.discord, null);
+  assert.deepStrictEqual((await read("elsewhere")).game.discord, discord);
+});
+
+test("markChannelGone doesn't create anything", async () => {
+  await openTestStore("empty_").markChannelGone("missing");
+  const { size } = await db.collection("empty_gamesPublic").get();
+  assert.strictEqual(size, 0);
 });
 
 test("deleteGame removes both documents, more than once", async () => {
