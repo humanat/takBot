@@ -14,7 +14,7 @@ const resign = require("../commands/resign");
 const rematch = require("../commands/rematch");
 const end = require("../commands/end");
 const { buildGame } = require("../mirror/build");
-const mirrorModule = require("../mirror");
+const mirrorModule = require("../mirror/index");
 
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");

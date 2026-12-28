@@ -181,3 +181,26 @@ test("a store without credentials is refused before Firebase loads", (t) => {
     [],
   );
 });
+
+// Node resolves the bare name ./mirror to mirror.json before the mirror folder,
+// so with a config in place the bare name loads the config, not the code
+test("nothing requires the mirror folder by its bare name", () => {
+  const root = path.join(__dirname, "..");
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (["node_modules", "TPS-Ninja", "data", ".git"].includes(entry.name)) {
+        continue;
+      }
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name.endsWith(".js")) files.push(file);
+    }
+  };
+  walk(root);
+  const bare = /require\((["'])(?:\.\.?\/)+mirror\1\)/;
+  const offenders = files.filter((file) =>
+    bare.test(fs.readFileSync(file, "utf8")),
+  );
+  assert.deepEqual(offenders, []);
+});

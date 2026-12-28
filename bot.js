@@ -71,7 +71,7 @@ client.on(Discord.Events.ClientReady, () => {
 // handler of its own, as the one above returns early when there's no data yet.
 client.on(Discord.Events.ClientReady, () => {
   try {
-    require("./mirror").start(client);
+    require("./mirror/index").start(client);
   } catch (err) {
     console.error("The mirror didn't start:", err);
   }

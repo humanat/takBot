@@ -466,7 +466,7 @@ async function prepareMirror(channelId) {
   try {
     // Required here, as at the top it would form a cycle through util.js
     await Promise.race([
-      require("../mirror").prepareChannel(channelId),
+      require("../mirror/index").prepareChannel(channelId),
       new Promise((resolve) => {
         timer = setTimeout(resolve, GUILD_LOOKUP_CAP_MS);
       }),

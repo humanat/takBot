@@ -6,7 +6,7 @@ const util = require("../../util");
 const h = require("../helpers");
 const resign = require("../../commands/resign");
 const rematch = require("../../commands/rematch");
-const { syncGame } = require("../../mirror");
+const { syncGame } = require("../../mirror/index");
 const { importHistory } = require("../../mirror/import");
 const { openStore } = require("../../mirror/store");
 

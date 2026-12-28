@@ -8,7 +8,7 @@ const undo = require("../../commands/undo");
 const rematch = require("../../commands/rematch");
 const resign = require("../../commands/resign");
 const { buildGame } = require("../../mirror/build");
-const { start, syncGame } = require("../../mirror");
+const { start, syncGame } = require("../../mirror/index");
 const { openStore } = require("../../mirror/store");
 
 const projectId = "demo-takbot";

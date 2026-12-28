@@ -10,7 +10,7 @@ const { startGame } = require("../commands/tak");
 const rematch = require("../commands/rematch");
 const resign = require("../commands/resign");
 const linkCommand = require("../commands/link");
-const mirrorModule = require("../mirror");
+const mirrorModule = require("../mirror/index");
 
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
