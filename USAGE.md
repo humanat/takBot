@@ -12,7 +12,7 @@ Use `/tak @opponent` to start a new game. Options:
 - `theme` _(default `discord`):_ Board and piece theme
 - `highlight` _(default `squares`):_ Mark the last move by its `squares`, `pieces`, `both` or `none`
 - `flat-counts`, `stack-counts`, `road-connections` _(default `true`):_ Show these on the board
-- `allow-links` _(default `true`):_ Allow requests for ptn.ninja links
+- `scratchboard` _(default `true`):_ Allow the scratch board and analysis: with it off, links to the game are given only once it ends, and PTN Ninja shows it without either
 - `blind`: Never show the board
 
 The theme, highlight and the three board toggles carry over to the next game in the same channel.

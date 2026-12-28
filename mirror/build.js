@@ -146,7 +146,7 @@ function buildGame({ gameId, channelId, discord }) {
   if (gameData) {
     for (const key of BOARD_PREFS) config[key] = gameData[key] !== false;
     // Disallowing links is meant to keep a game from being analyzed
-    config.scratchboard = gameData.allowLinks !== false;
+    config.scratchboard = gameData.scratchboard !== false;
   }
 
   const createdAt = new Date(Number(gameId.slice(0, 13)));

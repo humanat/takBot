@@ -16,10 +16,10 @@ module.exports = {
         true
       );
     }
-    if (gameData.allowLinks === false) {
+    if (gameData.scratchboard === false) {
       return sendMessage(
         interaction,
-        "Sorry, this command is unavailable when links are disallowed.",
+        "Sorry, this command is unavailable while the game's scratch board is off.",
         true
       );
     }

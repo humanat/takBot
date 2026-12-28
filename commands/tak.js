@@ -51,7 +51,7 @@ const PARAM_CHECKS = [
   ["flat-counts", "flatCounts", isBool],
   ["stack-counts", "stackCounts", isBool],
   ["road-connections", "showRoads", isBool],
-  ["allow-links", "allowLinks", isBool],
+  ["scratchboard", "scratchboard", isBool],
   ["blind", "blind", isBool],
 ];
 
@@ -217,7 +217,9 @@ module.exports = {
         .setDescription("Show road connections (True)"),
     )
     .addBooleanOption((option) =>
-      option.setName("allow-links").setDescription("Allow links (True)"),
+      option
+        .setName("scratchboard")
+        .setDescription("Allow the scratch board and analysis (True)"),
     )
     .addBooleanOption((option) =>
       option
@@ -253,7 +255,7 @@ module.exports = {
       stackCounts: options.getBoolean("stack-counts"),
       showRoads: options.getBoolean("road-connections"),
       highlight: options.getString("highlight"),
-      allowLinks: options.getBoolean("allow-links"),
+      scratchboard: options.getBoolean("scratchboard"),
       blind: options.getBoolean("blind"),
     });
   },
@@ -414,7 +416,7 @@ async function startGame(msg, opponent, params = {}) {
   gameData.gameId = createPtnFile(gameData);
 
   Object.assign(gameData, boardPrefs);
-  if (params.allowLinks === false) gameData.allowLinks = false;
+  if (params.scratchboard === false) gameData.scratchboard = false;
   if (params.blind) gameData.blind = true;
 
   let canvas;

@@ -56,7 +56,7 @@ test("/tak with color 2 puts the starter second, and takes piece counts and togg
       flats1: 12,
       "inactive-interval": -1,
       "flat-counts": false,
-      "allow-links": false,
+      scratchboard: false,
       blind: true,
       highlight: "pieces",
     }),
@@ -69,7 +69,7 @@ test("/tak with color 2 puts the starter second, and takes piece counts and togg
   assert.strictEqual(game.flats1, 12);
   assert.strictEqual(game.inactiveInterval, -1);
   assert.strictEqual(game.flatCounts, false);
-  assert.strictEqual(game.allowLinks, false);
+  assert.strictEqual(game.scratchboard, false);
   assert.strictEqual(game.blind, true);
   assert.strictEqual(game.hlPieces, true);
 });
@@ -198,6 +198,20 @@ test("a rematch's PTN file carries the same piece counts", async (t) => {
     const line = first.match(new RegExp(`\\[${tag} "\\d+"\\]\\n`))[0];
     assert.ok(second.includes(line), tag);
   }
+});
+
+test("a game stored under the option's old name still has its scratch board off", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("700", "old-game");
+  const metaDir = path.join(paths.channelDir(channel.id), "meta");
+  fs.mkdirSync(metaDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(metaDir, "game.json"),
+    JSON.stringify({ gameId: "g1", allowLinks: false }),
+  );
+  const game = util.getGameData({ channel });
+  assert.strictEqual(game.scratchboard, false);
+  assert.ok(!("allowLinks" in game));
 });
 
 test("/tak shows each default beside its option, not among the choices", () => {

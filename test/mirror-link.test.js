@@ -152,11 +152,12 @@ for (const [what, options, params] of [
   });
 }
 
-const REFUSAL = "Requests for links have been disallowed for this game.";
+const REFUSAL =
+  "This game's scratch board is off, so its link isn't given until it ends.";
 
-test("an ongoing game with links disallowed gets the live link", async (t) => {
+test("an ongoing game with the scratch board off gets the live link", async (t) => {
   useMirror(t);
-  const { thread, gameId, post } = await start({ allowLinks: false });
+  const { thread, gameId, post } = await start({ scratchboard: false });
   const url = `https://x.test/g/${gameId}`;
   assert.ok(post.endsWith(`\n[Watch live on PTN Ninja](<${url}>)`), post);
   assert.strictEqual(await link(thread), `<${url}>`);
@@ -168,15 +169,15 @@ test("an ongoing game with links disallowed gets the live link", async (t) => {
   );
 });
 
-test("with no live link, /link still refuses a game with links disallowed", async (t) => {
+test("with no live link, /link still refuses a game with the scratch board off", async (t) => {
   useLink(t, null);
-  const { thread } = await start({ allowLinks: false });
+  const { thread } = await start({ scratchboard: false });
   assert.strictEqual(await link(thread), REFUSAL);
 });
 
-test("/link by ID refuses an ongoing game with links disallowed, from any channel", async (t) => {
+test("/link by ID refuses an ongoing game with the scratch board off, from any channel", async (t) => {
   useLink(t, null);
-  const { thread, gameId } = await start({ allowLinks: false });
+  const { thread, gameId } = await start({ scratchboard: false });
   const elsewhere = h.fakeChannel("900", "general");
   assert.strictEqual(await link(thread, { game: gameId }), REFUSAL);
   assert.strictEqual(await link(elsewhere, { game: gameId }), REFUSAL);

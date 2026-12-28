@@ -2,7 +2,7 @@ const { SlashCommandBuilder } = require("discord.js");
 const {
   getGameData,
   getLink,
-  isLinkDisallowed,
+  isScratchboardOff,
   liveLink,
   sendMessage,
 } = require("../util");
@@ -23,10 +23,10 @@ module.exports = {
     let message = "";
     if (gameId) {
       // Asking by ID is no way around a game's own setting
-      if (isLinkDisallowed(gameId)) {
+      if (isScratchboardOff(gameId)) {
         return sendMessage(
           interaction,
-          "Requests for links have been disallowed for this game.",
+          "This game's scratch board is off, so its link isn't given until it ends.",
           true,
         );
       }
@@ -47,10 +47,10 @@ module.exports = {
         gameId,
       );
       if (url) return sendMessage(interaction, `<${url}>`);
-      if (gameData.allowLinks === false) {
+      if (gameData.scratchboard === false) {
         return sendMessage(
           interaction,
-          "Requests for links have been disallowed for this game.",
+          "This game's scratch board is off, so its link isn't given until it ends.",
           true,
         );
       }

@@ -381,9 +381,9 @@ module.exports = {
     )}>`;
   },
 
-  // Whether a game still being played, in any channel, was started with links
-  // disallowed. Once it ends, its link is given like any other game's.
-  isLinkDisallowed(gameId) {
+  // Whether a game still being played, in any channel, has its scratch board
+  // off. Once it ends, its link is given like any other game's.
+  isScratchboardOff(gameId) {
     let channelIds;
     try {
       channelIds = fs.readdirSync(path.join(paths.getRoot(), "data"));
@@ -396,7 +396,7 @@ module.exports = {
       return (
         !!gameData &&
         String(gameData.gameId) === String(gameId) &&
-        gameData.allowLinks === false
+        gameData.scratchboard === false
       );
     });
   },
@@ -434,6 +434,9 @@ module.exports = {
       );
       // Older versions stored the derived fields here; never trust them.
       for (const key of DERIVED_GAME_FIELDS) delete data[key];
+      // The option was once called allow-links, and stored under that name
+      if (data.allowLinks === false) data.scratchboard = false;
+      delete data.allowLinks;
 
       // Get the latest board state
       if (fs.existsSync(tpsDir)) {

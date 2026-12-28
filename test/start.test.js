@@ -146,7 +146,7 @@ test("a remote start with every option set to a valid, non-default value succeed
     flatCounts: false,
     stackCounts: false,
     showRoads: false,
-    allowLinks: false,
+    scratchboard: false,
     blind: true,
   });
   assert.strictEqual(out.ok, true);

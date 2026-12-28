@@ -206,7 +206,7 @@ test("starting puts right the stored games a restart left ongoing", async (t) =>
     const channel = h.fakeChannel(channelId, "Ann-🆚-Bob");
     const { gameId } = h.seedGame(channel, {
       flatCounts: false,
-      allowLinks: false,
+      scratchboard: false,
     });
     return { channel, channelId, gameId };
   });

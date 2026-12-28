@@ -224,8 +224,8 @@ test("a game started from a position", async (t) => {
   assert.strictEqual(build().game.state.tps, ongoing);
 });
 
-test("an ongoing game with links disallowed is built, without its scratch board", async (t) => {
-  const { channel, build } = await start(t, { allowLinks: false });
+test("an ongoing game with the scratch board off is built, without its scratch board", async (t) => {
+  const { channel, build } = await start(t, { scratchboard: false });
   await move(channel, ann(), "a1");
   const { game } = build();
   assert.strictEqual(game.state.hasEnded, false);
@@ -237,7 +237,10 @@ test("an ongoing game with links disallowed is built, without its scratch board"
 
 for (const [what, params] of [
   ["blind game", { blind: true }],
-  ["blind game with links disallowed", { blind: true, allowLinks: false }],
+  [
+    "blind game with the scratch board off",
+    { blind: true, scratchboard: false },
+  ],
 ]) {
   test(`an ongoing ${what} is not built until it ends`, async (t) => {
     const { channel, build } = await start(t, params);

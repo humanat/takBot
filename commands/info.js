@@ -8,8 +8,8 @@ module.exports = {
   async execute(interaction) {
     const gameData = getGameData(interaction);
     if (gameData) {
-      if(gameData.allowLinks === false){
-        return sendMessage(interaction, "Sorry, this command is unavailable when links are disallowed.", true);
+      if(gameData.scratchboard === false){
+        return sendMessage(interaction, "Sorry, this command is unavailable while the game's scratch board is off.", true);
       } else {
         return sendMessage(interaction, JSON.stringify(gameData), true);
       }
