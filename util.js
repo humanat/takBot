@@ -381,6 +381,26 @@ module.exports = {
     )}>`;
   },
 
+  // Whether a game still being played, in any channel, was started with links
+  // disallowed. Once it ends, its link is given like any other game's.
+  isLinkDisallowed(gameId) {
+    let channelIds;
+    try {
+      channelIds = fs.readdirSync(path.join(paths.getRoot(), "data"));
+    } catch (err) {
+      return false;
+    }
+    return channelIds.some((channelId) => {
+      if (!module.exports.isGameOngoing({ channelId })) return false;
+      const gameData = module.exports.getGameData({ channelId });
+      return (
+        !!gameData &&
+        String(gameData.gameId) === String(gameId) &&
+        gameData.allowLinks === false
+      );
+    });
+  },
+
   setLiveLink(fn) {
     liveLinkFor = fn;
   },

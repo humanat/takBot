@@ -177,6 +177,29 @@ test("with no live link, /link still refuses a game with links disallowed", asyn
   assert.strictEqual(await link(thread), REFUSAL);
 });
 
+test("/link by ID refuses an ongoing game with links disallowed, from any channel", async (t) => {
+  useLink(t, null);
+  const { thread, gameId } = await start({ allowLinks: false });
+  const elsewhere = h.fakeChannel("900", "general");
+  assert.strictEqual(await link(thread, { game: gameId }), REFUSAL);
+  assert.strictEqual(await link(elsewhere, { game: gameId }), REFUSAL);
+  // Once it has ended, its link is given like any other game's
+  await resign.execute(h.interaction(thread, ann()));
+  assert.match(
+    await link(elsewhere, { game: gameId }),
+    /^Game ID: \S+\n<https:\/\/ptn\.ninja\//,
+  );
+});
+
+test("/link by ID gives an ongoing game's link when links are allowed", async (t) => {
+  useLink(t, null);
+  const { thread, gameId } = await start();
+  assert.match(
+    await link(thread, { game: gameId }),
+    /^Game ID: \S+\n<https:\/\/ptn\.ninja\//,
+  );
+});
+
 test("stopping the mirror takes the live link with it", async (t) => {
   const mirror = useMirror(t);
   const { thread } = await start();

@@ -1,5 +1,11 @@
 const { SlashCommandBuilder } = require("discord.js");
-const { getGameData, getLink, liveLink, sendMessage } = require("../util");
+const {
+  getGameData,
+  getLink,
+  isLinkDisallowed,
+  liveLink,
+  sendMessage,
+} = require("../util");
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -16,6 +22,14 @@ module.exports = {
       : null;
     let message = "";
     if (gameId) {
+      // Asking by ID is no way around a game's own setting
+      if (isLinkDisallowed(gameId)) {
+        return sendMessage(
+          interaction,
+          "Requests for links have been disallowed for this game.",
+          true,
+        );
+      }
       message = `Game ID: ${gameId}\n`;
     } else {
       let gameData = getGameData(interaction);
