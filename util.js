@@ -81,12 +81,12 @@ function getLastFilename(msg) {
 
 function createTimer(timer, channelId) {
   const { type, timestamp } = timer;
+  const timersDir = path.join(paths.channelDir(channelId), "timers");
+  const timerPath = path.join(
+    timersDir,
+    type === "reminder" ? `${type}.${timestamp}.json` : `${type}.json`,
+  );
   try {
-    const timersDir = path.join(paths.channelDir(channelId), "timers");
-    const timerPath = path.join(
-      timersDir,
-      type === "reminder" ? `${type}.${timestamp}.json` : `${type}.json`,
-    );
     fs.mkdirSync(timersDir, { recursive: true });
     fs.writeFileSync(timerPath, JSON.stringify(timer));
     module.exports.setTimer(timer, channelId);
