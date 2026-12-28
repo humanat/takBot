@@ -16,7 +16,11 @@ const {
   sendPngToDiscord,
   setInactiveTimer,
   setTheme,
+  withLiveLink,
 } = require("../util");
+
+// The most the first board post waits to learn the channel's guild
+const GUILD_LOOKUP_CAP_MS = 2000;
 
 const BOT_OPPONENT_MESSAGE =
   "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!";
@@ -438,7 +442,13 @@ async function startGame(msg, opponent, params = {}) {
     setTheme(destination, theme);
   }
   emitGameChanged(destination.channel.id, "start", gameData.gameId);
-  const message = getTurnMessage(gameData, canvas);
+  // A running mirror needs the channel's guild to link to the game
+  await prepareMirror(destination.channel.id);
+  const message = withLiveLink(
+    getTurnMessage(gameData, canvas),
+    destination.channel.id,
+    gameData.gameId,
+  );
   sendPngToDiscord(destination, canvas, message);
 
   clearDeleteTimer(msg);
@@ -446,5 +456,23 @@ async function startGame(msg, opponent, params = {}) {
 
   if (msg.isRemote) {
     msg.result = { gameId: gameData.gameId, channelId: destination.channel.id };
+  }
+}
+
+// Never fails, and gives up after the cap: the game only misses its link
+async function prepareMirror(channelId) {
+  let timer;
+  try {
+    // Required here, as at the top it would form a cycle through util.js
+    await Promise.race([
+      require("../mirror").prepareChannel(channelId),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, GUILD_LOOKUP_CAP_MS);
+      }),
+    ]);
+  } catch (err) {
+    console.error(err);
+  } finally {
+    clearTimeout(timer);
   }
 }

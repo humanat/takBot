@@ -178,6 +178,9 @@ Ply.prototype.toString = function () {
   );
 };
 
+// Set while a mirror is running, so messages can point at the game in the app
+let liveLinkFor = null;
+
 // Exported functions
 
 module.exports = {
@@ -376,6 +379,26 @@ module.exports = {
     return `<https://ptn.ninja/${compressToEncodedURIComponent(
       module.exports.getPlies(gameId),
     )}>`;
+  },
+
+  setLiveLink(fn) {
+    liveLinkFor = fn;
+  },
+
+  // The URL of the game as it's played, or "" when there's none
+  liveLink(channelId, gameId) {
+    try {
+      return liveLinkFor?.(channelId, gameId) || "";
+    } catch (err) {
+      console.error(err);
+      return "";
+    }
+  },
+
+  // A game's first board post, followed by its live link if it has one
+  withLiveLink(message, channelId, gameId) {
+    const url = module.exports.liveLink(channelId, gameId);
+    return url ? `${message}\n[Watch live on PTN Ninja](<${url}>)` : message;
   },
 
   getGameData(msg) {

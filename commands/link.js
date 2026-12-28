@@ -1,14 +1,14 @@
 const { SlashCommandBuilder } = require("discord.js");
-const { getGameData, getLink, sendMessage } = require("../util");
+const { getGameData, getLink, liveLink, sendMessage } = require("../util");
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName("link")
     .setDescription(
-      "Get a ptn.ninja link for the current game, or the game specified by ID."
+      "Get a ptn.ninja link for the current game, or the game specified by ID.",
     )
     .addStringOption((option) =>
-      option.setName("game").setDescription("ID of completed game")
+      option.setName("game").setDescription("ID of completed game"),
     ),
   async execute(interaction) {
     let gameId = interaction.options
@@ -23,16 +23,21 @@ module.exports = {
         return sendMessage(
           interaction,
           "You must use the game ID to get a link for a completed game. See `/history` to get the game ID.",
-          true
+          true,
         );
       } else if (gameData.allowLinks === false) {
         return sendMessage(
           interaction,
           "Requests for links have been disallowed for this game.",
-          true
+          true,
         );
       }
       gameId = gameData.gameId;
+      const url = liveLink(
+        interaction.channelId || interaction.channel.id,
+        gameId,
+      );
+      if (url) message = `Live: <${url}>\n`;
     }
 
     try {
@@ -42,7 +47,7 @@ module.exports = {
       return sendMessage(
         interaction,
         "I couldn't find a game with that ID.",
-        true
+        true,
       );
     }
   },

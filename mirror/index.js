@@ -7,7 +7,7 @@ const path = require("path");
 const { setImmediate: nextTurn } = require("timers/promises");
 const { gameEvents } = require("../events");
 const paths = require("../paths");
-const { getGameData } = require("../util");
+const { getGameData, setLiveLink } = require("../util");
 const { buildGame } = require("./build");
 const { loadConfig } = require("./config");
 const { createQueue } = require("./queue");
@@ -23,10 +23,13 @@ function readDiscordFile(file) {
   }
 }
 
+const discordFile = (channelId) =>
+  path.join(paths.channelDir(channelId), "meta", "discord.json");
+
 // The channel's guild and parent, from its folder or else from Discord. null
 // when the channel can't be fetched, isn't in a guild or has no folder.
 async function resolveDiscord(client, channelId, onError = console.error) {
-  const file = path.join(paths.channelDir(channelId), "meta", "discord.json");
+  const file = discordFile(channelId);
   const saved = readDiscordFile(file);
   if (saved) return saved;
 
@@ -131,6 +134,25 @@ function findGames(onError) {
   return jobs;
 }
 
+// Where the app shows a channel's current game as it's played, or "" if it
+// doesn't: its guild isn't mirrored, or it's blind
+function appLink(config, channelId, gameId) {
+  const discord = readDiscordFile(discordFile(channelId));
+  if (!discord || !Object.hasOwn(config.guilds, discord.guildId)) return "";
+  const gameData = getGameData({ channelId });
+  if (gameData?.gameId !== gameId || gameData.blind) return "";
+  return `${config.appUrl}/g/${gameId}`;
+}
+
+// The running mirror's channel lookup
+let lookUpChannel = null;
+
+// Learn a new channel's guild ahead of its first change being mirrored, so its
+// first post can link to the game. Does nothing when there's no mirror.
+async function prepareChannel(channelId) {
+  await lookUpChannel?.(channelId);
+}
+
 // Start mirroring. null, with nothing started, when there's no config or it
 // can't be used. onError and setTimeout are for tests.
 function start(
@@ -163,6 +185,10 @@ function start(
     if (gameId) queue.push(gameId, { channelId, gameId });
   }
 
+  lookUpChannel = (channelId) => resolveDiscord(client, channelId, onError);
+  if (config.appUrl) {
+    setLiveLink((channelId, gameId) => appLink(config, channelId, gameId));
+  }
   gameEvents.on("changed", push);
   findGames(onError).forEach(push);
 
@@ -171,9 +197,11 @@ function start(
     stop() {
       isStopped = true;
       gameEvents.off("changed", push);
+      lookUpChannel = null;
+      setLiveLink(null);
     },
     idle: queue.idle,
   };
 }
 
-module.exports = { resolveDiscord, syncGame, start };
+module.exports = { resolveDiscord, syncGame, prepareChannel, start };

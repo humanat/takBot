@@ -14,6 +14,7 @@ const {
   sendMessage,
   sendPngToDiscord,
   setInactiveTimer,
+  withLiveLink,
 } = require("../util");
 
 module.exports = {
@@ -85,7 +86,11 @@ module.exports = {
 
     saveGameData(interaction, { tps: canvas.id, gameData });
     emitGameChanged(interaction.channel.id, "rematch", gameData.gameId);
-    const message = getTurnMessage(gameData, canvas);
+    const message = withLiveLink(
+      getTurnMessage(gameData, canvas),
+      interaction.channel.id,
+      gameData.gameId,
+    );
     sendPngToDiscord(interaction, canvas, message);
 
     clearDeleteTimer(interaction);
