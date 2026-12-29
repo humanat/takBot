@@ -70,6 +70,8 @@ function openStore(config) {
   const db = openDatabase(config);
   const collection = `${config.collectionPrefix || ""}gamesPublic`;
   const profiles = `${config.collectionPrefix || ""}profiles`;
+  const requests = () =>
+    db.collection(`${config.collectionPrefix || ""}requests`);
 
   function refs(gameId) {
     const game = db.collection(collection).doc(gameId);
@@ -156,6 +158,81 @@ function openStore(config) {
     async deleteGame(gameId) {
       const ref = refs(gameId);
       await db.batch().delete(ref.root).delete(ref.game).commit();
+    },
+
+    // Calls onRequest once for each pending request, as it appears. Returns a
+    // function that stops it.
+    watchRequests(onRequest, onError) {
+      const delivered = new Set();
+      return requests()
+        .where("status", "==", "pending")
+        .onSnapshot((snapshot) => {
+          for (const { type, doc } of snapshot.docChanges()) {
+            if (type !== "added" || delivered.has(doc.id)) continue;
+            // A finished request put back to pending is added to the query too
+            if (doc.get("handledAt") !== undefined) continue;
+            delivered.add(doc.id);
+            onRequest({ ...doc.data(), id: doc.id });
+          }
+        }, onError);
+    },
+
+    // False if it has been withdrawn or isn't waiting any more
+    async claimRequest(id) {
+      const ref = requests().doc(id);
+      return db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (snapshot.get("status") !== "pending") return false;
+        transaction.update(ref, { status: "handling" });
+        return true;
+      });
+    },
+
+    // Rejects if the request has been deleted, which it doesn't bring back
+    async finishRequest(id, { status, reason, result }) {
+      await requests()
+        .doc(id)
+        .update({ status, reason, result, handledAt: new Date() });
+    },
+
+    // The requests claimed but never finished
+    async interruptedRequests() {
+      const { docs } = await requests()
+        .where("status", "==", "handling")
+        .select()
+        .get();
+      return docs.map(({ id }) => id);
+    },
+
+    // Deletes the requests finished before the date, and counts them
+    async deleteRequestsBefore(date) {
+      // Read and deleted a batch at a time, as there's little memory to spare
+      const query = requests()
+        .where("handledAt", "<", date)
+        .select()
+        .limit(500);
+      let deleted = 0;
+      for (;;) {
+        const { docs } = await query.get();
+        if (!docs.length) return deleted;
+        const batch = db.batch();
+        docs.forEach(({ ref }) => batch.delete(ref));
+        await batch.commit();
+        deleted += docs.length;
+      }
+    },
+
+    // Written by another system, under no prefix
+    async linkedUid(discordId) {
+      const link = await db.collection("discordLinks").doc(discordId).get();
+      return link.get("uid") ?? null;
+    },
+
+    // The thread of a mirrored game, or null if the game or its thread is gone
+    async gameChannel(gameId) {
+      const discord = (await refs(gameId).game.get()).get("discord");
+      if (!discord?.exists) return null;
+      return { channelId: discord.channelId, guildId: discord.guildId };
     },
   };
 }

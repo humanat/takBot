@@ -3,5 +3,6 @@
   "credentials": "/absolute/path/outside/this/folder/service-account.json",
   "collectionPrefix": "",
   "appUrl": "https://ptn.ninja",
-  "guilds": { "your-guild-id": { "homeChannelId": "your-channel-id" } }
+  "requests": true,
+  "guilds": { "your-guild-id": { "homeChannelId": "000000000000000000" } }
 }

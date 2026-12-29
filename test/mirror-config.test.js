@@ -40,6 +40,7 @@ test("the optional settings have defaults", (t) => {
     collectionPrefix: "",
     guilds: {},
     appUrl: null,
+    requests: true,
   });
 });
 
@@ -117,6 +118,7 @@ test("settings of the wrong kind are refused", (t) => {
     ["projectId", ["", 5, null, {}]],
     ["collectionPrefix", [null, 5, ["a"]]],
     ["guilds", [null, "g1", ["g1"], 5]],
+    ["requests", [null, "false", 0, {}]],
   ];
   for (const [key, values] of refused) {
     for (const value of values) {
@@ -133,6 +135,43 @@ test("settings of the wrong kind are refused", (t) => {
       );
     }
   }
+});
+
+function guildFile(t, guild) {
+  return configFile(
+    t,
+    JSON.stringify({
+      projectId: "demo-takbot",
+      collectionPrefix: "",
+      guilds: { 123: guild },
+    }),
+  );
+}
+
+test("a guild's home channel is a string of digits, or absent", (t) => {
+  for (const guild of [{}, { homeChannelId: "456" }]) {
+    assert.deepStrictEqual(loadConfig(guildFile(t, guild)).guilds, {
+      123: guild,
+    });
+  }
+  for (const homeChannelId of ["", "abc", "12a", " 12", 456, null, ["1"]]) {
+    assert.throws(
+      () => loadConfig(guildFile(t, { homeChannelId })),
+      {
+        message:
+          "mirror.json: homeChannelId of guild 123 must be a string of digits",
+      },
+      JSON.stringify(homeChannelId),
+    );
+  }
+});
+
+test("requests can be turned off", (t) => {
+  const file = configFile(
+    t,
+    '{ "projectId": "demo-takbot", "collectionPrefix": "", "requests": false }',
+  );
+  assert.strictEqual(loadConfig(file).requests, false);
 });
 
 function withoutEmulator(t) {

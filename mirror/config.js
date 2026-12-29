@@ -23,7 +23,7 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
     throw invalid(`invalid JSON (${err.message})`);
   }
 
-  const config = { guilds: {}, appUrl: null, ...parsed };
+  const config = { guilds: {}, appUrl: null, requests: true, ...parsed };
   if (typeof config.projectId !== "string" || !config.projectId) {
     throw invalid("projectId is missing or not a string");
   }
@@ -40,6 +40,20 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
   }
   if (Object.prototype.toString.call(config.guilds) !== "[object Object]") {
     throw invalid("guilds must be an object");
+  }
+  for (const [guildId, guild] of Object.entries(config.guilds)) {
+    const channelId = guild?.homeChannelId;
+    if (
+      channelId !== undefined &&
+      !(typeof channelId === "string" && /^\d+$/.test(channelId))
+    ) {
+      throw invalid(
+        `homeChannelId of guild ${guildId} must be a string of digits`,
+      );
+    }
+  }
+  if (typeof config.requests !== "boolean") {
+    throw invalid("requests must be true or false");
   }
   if (config.appUrl !== null) {
     if (

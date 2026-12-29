@@ -33,7 +33,8 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 - `credentials`: the absolute path of a service account key file. Keep the key outside the checkout.
 - `collectionPrefix`: put before the collection's name, `gamesPublic`. Required: `""` is production's, and staging uses `staging_`. Two bots sharing a collection only touch each other's games if they also list the same server in `guilds`: each then removes that server's ongoing games it has no files for.
 - `appUrl`: where PTN Ninja is, for the links takBot posts. An `http://` or `https://` URL, or `null` for no links.
-- `guilds`: the servers whose games are mirrored, by guild ID.
+- `guilds`: the servers whose games are mirrored, by guild ID. A server's `homeChannelId`, a channel ID as a string of digits, is optional; replace the template's zeros with it, or remove it.
+- `requests`: whether takBot acts on the requests PTN Ninja makes for players (moves, undos, draws, resignations, rematches and new games), in the `requests` collection under the same prefix. `true` if left out.
 
 Each player of a mirrored game also gets a public profile (name and avatar) in the `profiles` collection, under the same prefix, by Discord ID.
 
