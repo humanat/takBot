@@ -1,0 +1,549 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const path = require("path");
+const paths = require("../paths");
+const util = require("../util");
+const { gameEvents } = require("../events");
+const { createHandler, MAX_AGE_MS } = require("../mirror/requests");
+const { parsePtn } = require("../mirror/ptn");
+const resign = require("../commands/resign");
+const rematch = require("../commands/rematch");
+const h = require("./helpers");
+
+const NOW = 1_700_000_000_000;
+const GUILD = "10";
+const HOME = "500";
+const THREAD = "900";
+
+const ann = () => h.fakeMember("111", "Ann");
+
+// A world with a game in a thread, a home channel, and Ann and Bob linked
+function setup(t, { seed, config } = {}) {
+  const root = h.useTempRoot(t);
+  const channel = h.fakeChannel(THREAD, "Ann-🆚-Bob");
+  const home = h.fakeChannel(HOME, "tak-challenges");
+  channel.guildId = home.guildId = GUILD;
+  const game = h.seedGame(channel, seed);
+
+  const channels = new Map([
+    [THREAD, channel],
+    [HOME, home],
+  ]);
+  const members = new Map(
+    [
+      ["111", "Ann"],
+      ["222", "Bob"],
+      ["333", "Cy"],
+      ["999", "takBot"],
+      ["888", "OtherBot"],
+    ].map(([id, name]) => [id, h.fakeMember(id, name)]),
+  );
+  members.get("999").user.bot = true;
+  members.get("888").user.bot = true;
+  const fetchFrom = (map) => async (id) => {
+    if (!map.has(id)) throw new Error("Unknown");
+    return map.get(id);
+  };
+  const guild = { members: { fetch: fetchFrom(members) } };
+  const client = {
+    channels: { fetch: fetchFrom(channels) },
+    guilds: { fetch: fetchFrom(new Map([[GUILD, guild]])) },
+  };
+
+  const finished = [];
+  const claimed = new Set();
+  const store = {
+    async claimRequest(id) {
+      if (claimed.has(id)) return false;
+      claimed.add(id);
+      return true;
+    },
+    async finishRequest(id, outcome) {
+      finished.push({ id, ...outcome });
+    },
+    async linkedUid(discordId) {
+      return { 111: "u-ann", 222: "u-bob", 333: "u-cy" }[discordId] ?? null;
+    },
+    async gameChannel(gameId) {
+      return gameId === game.gameId
+        ? { channelId: THREAD, guildId: GUILD }
+        : null;
+    },
+  };
+
+  const errors = [];
+  const handle = createHandler({
+    store,
+    config: config || {
+      guilds: { [GUILD]: { homeChannelId: HOME } },
+    },
+    client,
+    onError: (err) => errors.push(err),
+    now: () => NOW,
+  });
+
+  let count = 0;
+  const request = (type, payload, extra = {}) => ({
+    id: `r${++count}`,
+    type,
+    uid: "u-ann",
+    discordId: "111",
+    gameId: type === "newGame" ? null : game.gameId,
+    payload,
+    createdAt: { toMillis: () => NOW - 1000 },
+    ...extra,
+  });
+  const asBob = { uid: "u-bob", discordId: "222" };
+
+  return {
+    root,
+    channel,
+    home,
+    game,
+    channels,
+    members,
+    client,
+    store,
+    finished,
+    errors,
+    handle,
+    request,
+    asBob,
+  };
+}
+
+// Every file takBot keeps, with its content
+function snapshot(dir) {
+  const files = {};
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) Object.assign(files, snapshot(file));
+    else files[file] = fs.readFileSync(file, "utf8");
+  }
+  return files;
+}
+
+const plies = (gameId) =>
+  parsePtn(fs.readFileSync(paths.ptnFile(gameId), "utf8")).plies.map(
+    ({ ply }) => ply,
+  );
+
+async function assertRejected(world, request, reason) {
+  const before = snapshot(world.root);
+  await world.handle(request);
+  assert.deepStrictEqual(world.finished, [
+    { id: request.id, status: "rejected", reason },
+  ]);
+  assert.deepStrictEqual(snapshot(world.root), before);
+}
+
+const movePayload = { ply: "a1", plyIndex: 0 };
+
+test("a request that can't be claimed is left alone", async (t) => {
+  const world = setup(t);
+  t.mock.method(world.store, "claimRequest", async () => false);
+  const before = snapshot(world.root);
+  await world.handle(world.request("move", movePayload));
+  assert.deepStrictEqual(world.finished, []);
+  assert.deepStrictEqual(snapshot(world.root), before);
+});
+
+test("a request delivered twice is carried out once", async (t) => {
+  const world = setup(t);
+  const request = world.request("draw", { plyIndex: 0 });
+  await Promise.all([world.handle(request), world.handle(request)]);
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.strictEqual(world.channel.sent.length, 1);
+});
+
+test("an old request has expired", async (t) => {
+  const world = setup(t);
+  await assertRejected(
+    world,
+    world.request("move", movePayload, {
+      createdAt: { toMillis: () => NOW - MAX_AGE_MS - 1 },
+    }),
+    "Expired",
+  );
+  assert.strictEqual(MAX_AGE_MS, 5 * 60e3);
+});
+
+const invalid = [
+  ["an unknown type", "kick", {}],
+  ["an inherited name as type", "toString", {}],
+  ["no payload", "move", null],
+  ["a list as payload", "rematch", []],
+  ["a ply that isn't a string", "move", { ply: 1, plyIndex: 0 }],
+  ["a move with no plyIndex", "move", { ply: "a1" }],
+  ["a plyIndex that isn't a number", "undo", { plyIndex: "0" }],
+  ["a draw with no plyIndex", "draw", {}],
+  ["a resignation with no plyIndex", "resign", {}],
+  ["no opponentId", "newGame", {}],
+  ["an opponentId that isn't a string", "newGame", { opponentId: 222 }],
+  ["an opponentId that isn't an id", "newGame", { opponentId: "" }],
+  ["a map as an option", "newGame", { opponentId: "222", size: {} }],
+  ["a list as an option", "newGame", { opponentId: "222", tps: ["x"] }],
+];
+for (const [what, type, payload] of invalid) {
+  test(`${what} is an invalid request`, async (t) => {
+    const world = setup(t);
+    await assertRejected(
+      world,
+      world.request(type, payload),
+      "Invalid request",
+    );
+  });
+}
+
+test("a game request without a game is invalid", async (t) => {
+  const world = setup(t);
+  await assertRejected(
+    world,
+    world.request("move", movePayload, { gameId: null }),
+    "Invalid request",
+  );
+});
+
+for (const [what, who] of [
+  ["another user's Discord id", { discordId: "222" }],
+  ["an unlinked Discord id and no uid", { discordId: "888", uid: null }],
+  ["no Discord id", { discordId: undefined }],
+]) {
+  test(`${what} is not the caller's account`, async (t) => {
+    const world = setup(t);
+    await assertRejected(
+      world,
+      world.request("move", movePayload, who),
+      "Not your Discord account",
+    );
+  });
+}
+
+const unavailable = [
+  [
+    "a game that isn't mirrored",
+    (w) => (w.store.gameChannel = async () => null),
+  ],
+  [
+    "a game in another server",
+    (w) =>
+      (w.store.gameChannel = async () => ({
+        channelId: THREAD,
+        guildId: "11",
+      })),
+  ],
+  ["a game whose thread is gone", (w) => w.channels.delete(THREAD)],
+  [
+    "a game its thread no longer names",
+    (w) =>
+      (w.store.gameChannel = async () => ({
+        channelId: HOME,
+        guildId: GUILD,
+      })),
+  ],
+];
+for (const [what, arrange] of unavailable) {
+  test(`${what} is unavailable`, async (t) => {
+    const world = setup(t);
+    arrange(world);
+    await assertRejected(
+      world,
+      world.request("move", movePayload),
+      "Game unavailable",
+    );
+  });
+}
+
+for (const [what, config, arrange] of [
+  ["no home channel configured", { guilds: { [GUILD]: {} } }],
+  ["a home channel that's gone", undefined, (w) => w.channels.delete(HOME)],
+  [
+    "a home channel in another server",
+    undefined,
+    (w) => (w.home.guildId = "11"),
+  ],
+]) {
+  test(`a new game with ${what} is unavailable`, async (t) => {
+    const world = setup(t, { config });
+    arrange?.(world);
+    await assertRejected(
+      world,
+      world.request("newGame", { opponentId: "222" }),
+      "Game unavailable",
+    );
+  });
+}
+
+test("a caller who has left the server is refused", async (t) => {
+  const world = setup(t);
+  world.members.delete("111");
+  await assertRejected(
+    world,
+    world.request("move", movePayload),
+    "Not in the server",
+  );
+});
+
+test("an opponent who isn't in the server is refused", async (t) => {
+  const world = setup(t);
+  await assertRejected(
+    world,
+    world.request("newGame", { opponentId: "444" }),
+    "Opponent not in the server",
+  );
+});
+
+for (const [type, payload] of [
+  ["move", { ply: "a1", plyIndex: 1 }],
+  ["undo", { plyIndex: 1 }],
+  ["draw", { plyIndex: 1 }],
+  ["resign", { plyIndex: 1 }],
+]) {
+  test(`${type} at the wrong ply is out of sync`, async (t) => {
+    const world = setup(t);
+    await assertRejected(world, world.request(type, payload), "Out of sync");
+  });
+}
+
+test("takBot's own refusal is the reason", async (t) => {
+  const world = setup(t);
+  await assertRejected(
+    world,
+    world.request("move", movePayload, world.asBob),
+    "You are not the active player.",
+  );
+  assert.strictEqual(world.channel.sent.length, 0);
+});
+
+for (const [who, id] of [
+  ["takBot", "999"],
+  ["another bot", "888"],
+]) {
+  test(`a new game against ${who} is refused`, async (t) => {
+    const world = setup(t);
+    await assertRejected(
+      world,
+      world.request("newGame", { opponentId: id }),
+      "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!",
+    );
+  });
+}
+
+test("a move is applied", async (t) => {
+  const world = setup(t);
+  await world.handle(world.request("move", movePayload));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.deepStrictEqual(plies(world.game.gameId), ["a1"]);
+  assert.strictEqual(gameEvents.listenerCount("changed"), 0);
+});
+
+test("an undo is applied", async (t) => {
+  const world = setup(t);
+  await h.play(world.channel, ["a1"]);
+  await world.handle(world.request("undo", { plyIndex: 1 }));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.deepStrictEqual(plies(world.game.gameId), []);
+});
+
+test("a draw is offered", async (t) => {
+  const world = setup(t);
+  await world.handle(world.request("draw", { plyIndex: 0 }));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  const saved = util.getGameData({ channel: world.channel });
+  assert.strictEqual(saved.drawOffer.playerId, "111");
+});
+
+test("a resignation ends the game", async (t) => {
+  const world = setup(t);
+  await world.handle(world.request("resign", { plyIndex: 0 }));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.strictEqual(util.isGameOngoing({ channel: world.channel }), false);
+});
+
+test("a rematch names the new game", async (t) => {
+  const world = setup(t);
+  await resign.execute(h.interaction(world.channel, ann()));
+  await world.handle(world.request("rematch", {}));
+  const { gameId } = util.getGameData({ channel: world.channel });
+  assert.notStrictEqual(gameId, world.game.gameId);
+  assert.deepStrictEqual(world.finished, [
+    { id: "r1", status: "done", result: { gameId, channelId: THREAD } },
+  ]);
+});
+
+test("a new game starts in a thread of the home channel and is named", async (t) => {
+  const world = setup(t);
+  await world.handle(
+    world.request("newGame", {
+      opponentId: "222",
+      color: "white",
+      size: 4,
+      komi: 2,
+      tps: null,
+      blind: true,
+      theme: "classic",
+      surprise: { any: "thing" },
+    }),
+  );
+  const thread = world.home.createdThreads[0];
+  const saved = util.getGameData({ channel: thread });
+  assert.deepStrictEqual(world.finished, [
+    {
+      id: "r1",
+      status: "done",
+      result: { gameId: saved.gameId, channelId: thread.id },
+    },
+  ]);
+  assert.strictEqual(saved.player1Id, "111");
+  assert.strictEqual(saved.player2Id, "222");
+  assert.strictEqual(saved.size, 4);
+  assert.strictEqual(saved.komi, 2);
+  assert.strictEqual(saved.blind, undefined);
+});
+
+test("a new game's random color is left to takBot", async (t) => {
+  const world = setup(t);
+  await world.handle(
+    world.request("newGame", { opponentId: "222", color: "random" }),
+  );
+  assert.strictEqual(world.finished[0].status, "done");
+});
+
+test("a new game in a home channel that holds a game is named once it starts", async (t) => {
+  const world = setup(t);
+  await resign.execute(
+    h.interaction(world.channel, h.fakeMember("111", "Ann")),
+  );
+  const config = { guilds: { [GUILD]: { homeChannelId: THREAD } } };
+  const handle = createHandler({
+    store: world.store,
+    config,
+    client: world.client,
+    now: () => NOW,
+  });
+  await handle(world.request("newGame", { opponentId: "222" }));
+  const { gameId } = util.getGameData({ channel: world.channel });
+  assert.deepStrictEqual(world.finished, [
+    { id: "r1", status: "done", result: { gameId, channelId: THREAD } },
+  ]);
+});
+
+test("two moves at one ply are taken in order, and the second is out of sync", async (t) => {
+  const world = setup(t);
+  // The first is the slower to be checked, and still goes first
+  const linkedUid = world.store.linkedUid;
+  let calls = 0;
+  world.store.linkedUid = async (id) => {
+    if (++calls === 1) await new Promise((resolve) => setImmediate(resolve));
+    return linkedUid(id);
+  };
+  await Promise.all([
+    world.handle(world.request("move", movePayload)),
+    world.handle(world.request("move", { ply: "b2", plyIndex: 0 })),
+  ]);
+  assert.deepStrictEqual(world.finished, [
+    { id: "r1", status: "done" },
+    { id: "r2", status: "rejected", reason: "Out of sync" },
+  ]);
+  assert.deepStrictEqual(plies(world.game.gameId), ["a1"]);
+});
+
+test("a channel's next action waits for the one running", async (t) => {
+  const world = setup(t);
+  const send = world.channel.send;
+  let release;
+  world.channel.send = async (content) => {
+    await new Promise((resolve) => (release = resolve));
+    return send(content);
+  };
+  await world.handle(world.request("move", movePayload));
+  world.channel.send = send;
+  const next = world.handle(
+    world.request("move", { ply: "b2", plyIndex: 1 }, world.asBob),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(world.finished.length, 1);
+  release();
+  await next;
+  assert.deepStrictEqual(plies(world.game.gameId), ["a1", "b2"]);
+});
+
+test("a game whose thread now holds its rematch is unavailable", async (t) => {
+  const world = setup(t);
+  await resign.execute(h.interaction(world.channel, ann()));
+  await rematch.execute(h.interaction(world.channel, ann()));
+  await assertRejected(
+    world,
+    world.request("move", movePayload),
+    "Game unavailable",
+  );
+});
+
+test("a rematch made while the request is being checked is not moved in", async (t) => {
+  const world = setup(t);
+  await resign.execute(h.interaction(world.channel, ann()));
+  const guild = await world.client.guilds.fetch(GUILD);
+  const fetchMember = guild.members.fetch;
+  let before;
+  guild.members.fetch = async (id) => {
+    await rematch.execute(h.interaction(world.channel, ann()));
+    before = snapshot(world.root);
+    return fetchMember(id);
+  };
+  await world.handle(world.request("move", movePayload, world.asBob));
+  assert.deepStrictEqual(world.finished, [
+    { id: "r1", status: "rejected", reason: "Game unavailable" },
+  ]);
+  assert.deepStrictEqual(snapshot(world.root), before);
+});
+
+test("a move is done once made, though Discord never answers", async (t) => {
+  const world = setup(t);
+  world.channel.send = () => new Promise(() => {});
+  await world.handle(world.request("move", movePayload));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.deepStrictEqual(plies(world.game.gameId), ["a1"]);
+});
+
+test("an action that throws is reported and rejected", async (t) => {
+  const world = setup(t);
+  const failure = new Error("boom");
+  t.mock.method(util, "handleMove", async () => {
+    throw failure;
+  });
+  await assertRejected(
+    world,
+    world.request("move", movePayload),
+    "Something went wrong.",
+  );
+  assert.deepStrictEqual(world.errors, [failure]);
+});
+
+test("a store that fails is reported and the request rejected", async (t) => {
+  const world = setup(t);
+  const failure = new Error("offline");
+  world.store.linkedUid = async () => {
+    throw failure;
+  };
+  await assertRejected(
+    world,
+    world.request("move", movePayload),
+    "Something went wrong.",
+  );
+  assert.deepStrictEqual(world.errors, [failure]);
+});
+
+test("a claim or a finish that fails is reported, not thrown", async (t) => {
+  const world = setup(t);
+  const failure = new Error("gone");
+  world.store.finishRequest = async () => {
+    throw failure;
+  };
+  await world.handle(world.request("draw", { plyIndex: 0 }));
+  world.store.claimRequest = async () => {
+    throw failure;
+  };
+  await world.handle(world.request("draw", { plyIndex: 0 }));
+  assert.deepStrictEqual(world.errors, [failure, failure]);
+});
