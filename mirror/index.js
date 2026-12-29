@@ -1,7 +1,7 @@
 // Mirrors takBot's games into Firestore, in the background: each change, and
 // on startup everything there is. A job only names a game; what's written is
 // read from takBot's files when the job runs, so a late job writes the latest
-// state rather than an old one.
+// state rather than an old one. Also listens for the requests PTN Ninja makes.
 const fs = require("fs");
 const path = require("path");
 const { setImmediate: nextTurn } = require("timers/promises");
@@ -12,7 +12,13 @@ const { buildGame, isHiddenWhileOngoing } = require("./build");
 const { loadConfig } = require("./config");
 const profiles = require("./profiles");
 const { createQueue } = require("./queue");
+const { createHandler } = require("./requests");
 const { openStore } = require("./store");
+
+const DAY_MS = 24 * 60 * 60e3;
+// How long a finished request is kept, for the browser that made it
+const KEPT_MS = 3 * DAY_MS;
+const RELISTEN_MS = 60e3;
 
 function readDiscordFile(file) {
   try {
@@ -159,7 +165,99 @@ async function prepareChannel(channelId) {
   await lookUpChannel?.(channelId);
 }
 
-// Start mirroring. null, with nothing started, when there's no config or it
+// Carries out the requests PTN Ninja makes, and tidies the old ones away.
+// Nothing here throws or is waited for, so the mirroring goes on without it.
+function listen({
+  store,
+  config,
+  client,
+  onError,
+  setTimeout = global.setTimeout,
+}) {
+  let isStopped = false;
+  let stopWatching = null;
+  let relistenTimer;
+  let tidyTimer;
+  // What idle() waits for
+  const busy = new Set();
+
+  function report(err) {
+    try {
+      onError(err);
+    } catch {
+      // Nowhere left to report it
+    }
+  }
+
+  function track(promise) {
+    const tracked = promise.catch(report).finally(() => busy.delete(tracked));
+    busy.add(tracked);
+  }
+
+  function later(callback, ms) {
+    const timer = setTimeout(callback, ms);
+    // Waiting is no reason to keep the process alive
+    timer?.unref?.();
+    return timer;
+  }
+
+  const handle = createHandler({ store, config, client, onError });
+
+  function watch() {
+    if (isStopped) return;
+    function retry(err) {
+      report(err);
+      relistenTimer = later(watch, RELISTEN_MS);
+    }
+    try {
+      stopWatching = store.watchRequests((request) => {
+        if (!isStopped) track(handle(request));
+      }, retry);
+    } catch (err) {
+      retry(err);
+    }
+  }
+
+  // A request found being handled was cut off by a restart. It may have been
+  // carried out, so it is never run again.
+  async function rejectInterrupted() {
+    const ids = await store.interruptedRequests();
+    for (const id of ids) {
+      await store
+        .finishRequest(id, { status: "rejected", reason: "Interrupted" })
+        .catch(report);
+    }
+  }
+
+  function tidy() {
+    if (isStopped) return;
+    tidyTimer = later(tidy, DAY_MS);
+    const cutoff = new Date(Date.now() - KEPT_MS);
+    track((async () => store.deleteRequestsBefore(cutoff))());
+  }
+
+  // Listening only afterwards, so that none of its own are taken for
+  // interrupted ones
+  track(rejectInterrupted().finally(watch));
+  tidy();
+
+  return {
+    // Requests already being handled are finished
+    stop() {
+      isStopped = true;
+      clearTimeout(relistenTimer);
+      clearTimeout(tidyTimer);
+      stopWatching?.();
+    },
+    // Resolves once the start's upkeep is done and every request delivered so
+    // far is answered
+    async idle() {
+      while (busy.size) await Promise.all(busy);
+    },
+  };
+}
+
+// Start mirroring, and listening for requests unless they're off. null, with nothing started, when there's no config or it
 // can't be used. log, onError and setTimeout are for tests.
 function start(
   client,
@@ -230,18 +328,26 @@ function start(
   const caughtUp = catchUp().catch(() => {
     // onError threw, so there's nowhere left to report it
   });
+  const requests =
+    config.requests !== false
+      ? listen({ store, config, client, onError, setTimeout })
+      : null;
 
   return {
     // Writes already under way finish; nothing else is written or retried
     stop() {
       isStopped = true;
+      requests?.stop();
       gameEvents.off("changed", push);
       lookUpChannel = null;
       setLiveLink(null);
     },
-    // Resolves once the start's catching up and every job are done
+    // Resolves once the start's catching up, every request being handled and
+    // every job are done
     async idle() {
       await caughtUp;
+      // Before the jobs, as a request's action adds to them
+      await requests?.idle();
       await queue.idle();
     },
   };

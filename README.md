@@ -33,7 +33,7 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 - `credentials`: the absolute path of a service account key file. Keep the key outside the checkout.
 - `collectionPrefix`: put before the collection's name, `gamesPublic`. Required: `""` is production's, and staging uses `staging_`. Two bots sharing a collection only touch each other's games if they also list the same server in `guilds`: each then removes that server's ongoing games it has no files for.
 - `appUrl`: where PTN Ninja is, for the links takBot posts. An `http://` or `https://` URL, or `null` for no links.
-- `guilds`: the servers whose games are mirrored, by guild ID. A server's `homeChannelId`, a channel ID as a string of digits, is optional; replace the template's zeros with it, or remove it.
+- `guilds`: the servers whose games are mirrored, by guild ID. A server's `homeChannelId`, a channel ID as a string of digits, is optional; replace the template's zeros with it, or remove it. It's the channel where takBot makes the thread for a game started from PTN Ninja.
 - `requests`: whether takBot acts on the requests PTN Ninja makes for players (moves, undos, draws, resignations, rematches and new games), in the `requests` collection under the same prefix. `true` if left out.
 
 Each player of a mirrored game also gets a public profile (name and avatar) in the `profiles` collection, under the same prefix, by Discord ID.
@@ -43,3 +43,17 @@ Blind games are mirrored only once they end. Games started with the scratch boar
 `npm test` runs the tests. `npm run test:firestore` runs the Firestore tests against the emulator; it needs Java, and downloads `firebase-tools@13` through npx.
 
 To import the games already recorded, run `npm run import-history -- --dry-run` to see what would be written, then `npm run import-history`. Ongoing games and games with no result are skipped, and files that can't be read are listed. It stops after 10 failed writes in a row, and exits 1 if any write failed. It can be run again.
+
+### Requests
+
+PTN Ninja never changes a game itself. When a player who has connected Discord moves, undoes, draws, resigns, rematches or starts a game there, it writes a request, and takBot carries it out as that player would in the thread, then marks it `done` or `rejected` with a reason. Finished requests are deleted after three days.
+
+A request can sit unanswered because:
+
+- takBot isn't running;
+- takBot isn't listening where it was written: there's no `mirror.json`, `requests` is `false`, or `projectId` or `collectionPrefix` differ from PTN Ninja's;
+- takBot can't reach Firestore. A listener that fails is started again after a minute.
+
+Once takBot sees a request more than five minutes old, it rejects it as `Expired`. One that a restart cut off is rejected as `Interrupted`, and isn't run again.
+
+Starting a game from PTN Ninja needs takBot to have the Send Messages, Create Public Threads and Manage Threads permissions in the server's `homeChannelId` channel, and games are started in the first server listed that has one.

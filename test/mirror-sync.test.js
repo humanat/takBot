@@ -18,7 +18,8 @@ const mirrorModule = require("../mirror/index");
 
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
-const config = { guilds: { g1: {} } };
+// Requests are off, but for the tests of them at the end
+const config = { guilds: { g1: {} }, requests: false };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 // Records its calls as [method, gameId, documents]
@@ -764,4 +765,167 @@ test("a config or store that can't be opened is logged", (t) => {
   );
   assert.strictEqual(errors[1], "mirror.json: credentials is required");
   assert.strictEqual(gameEvents.listenerCount("changed"), before);
+});
+
+// A store that keeps what's asked of it about requests, and a mirror listening
+// to it. Its timers are recorded, and only fired by the test.
+function startListening(t, overrides = {}) {
+  const watches = [];
+  const finished = [];
+  const deletedBefore = [];
+  const timers = [];
+  const errors = [];
+  const store = Object.assign(fakeStore(), {
+    interruptedRequests: async () => [],
+    watchRequests(onRequest, onError) {
+      const watch = { onRequest, onError, isStopped: false };
+      watches.push(watch);
+      return () => (watch.isStopped = true);
+    },
+    async deleteRequestsBefore(date) {
+      deletedBefore.push(date);
+      return 0;
+    },
+    claimRequest: async () => true,
+    async finishRequest(id, outcome) {
+      finished.push({ id, ...outcome });
+    },
+    ...overrides,
+  });
+  const mirror = mirrorModule.start(fakeClient(), {
+    config: { guilds: { g1: {} }, requests: true },
+    store,
+    log: () => {},
+    onError: (err) => errors.push(err.message),
+    setTimeout: (callback, ms) => void timers.push({ callback, ms }),
+  });
+  t.after(() => mirror.stop());
+  return { mirror, store, watches, finished, deletedBefore, timers, errors };
+}
+
+const DAY = 24 * 60 * 60e3;
+
+test("requests finished three days ago are deleted daily", async (t) => {
+  h.useTempRoot(t);
+  const before = Date.now();
+  const { mirror, deletedBefore, timers } = startListening(t);
+  await mirror.idle();
+  assert.strictEqual(deletedBefore.length, 1);
+  const age = before - deletedBefore[0].getTime();
+  assert.ok(age <= 3 * DAY && age > 3 * DAY - 10e3);
+  assert.deepStrictEqual(
+    timers.map(({ ms }) => ms),
+    [DAY],
+  );
+
+  timers[0].callback();
+  await mirror.idle();
+  assert.strictEqual(deletedBefore.length, 2);
+  assert.strictEqual(timers.length, 2);
+
+  mirror.stop();
+  timers[1].callback();
+  await mirror.idle();
+  assert.strictEqual(deletedBefore.length, 2);
+  assert.strictEqual(timers.length, 2);
+});
+
+test("a listener that fails is started again after a minute", async (t) => {
+  h.useTempRoot(t);
+  const { mirror, watches, timers, errors } = startListening(t);
+  await mirror.idle();
+  assert.strictEqual(watches.length, 1);
+
+  watches[0].onError(new Error("stream lost"));
+  assert.deepStrictEqual(errors, ["stream lost"]);
+  assert.strictEqual(watches.length, 1);
+  const restart = timers.at(-1);
+  assert.strictEqual(restart.ms, 60e3);
+  restart.callback();
+  assert.strictEqual(watches.length, 2);
+
+  mirror.stop();
+  assert.strictEqual(watches[1].isStopped, true);
+});
+
+test("a listener isn't started again once stopped", async (t) => {
+  h.useTempRoot(t);
+  const { mirror, watches, timers } = startListening(t);
+  await mirror.idle();
+  watches[0].onError(new Error("stream lost"));
+  mirror.stop();
+  timers.at(-1).callback();
+  assert.strictEqual(watches.length, 1);
+});
+
+test("a listener that can't be started is tried again", async (t) => {
+  h.useTempRoot(t);
+  let attempts = 0;
+  const { mirror, timers, errors } = startListening(t, {
+    watchRequests() {
+      if (++attempts === 1) throw new Error("no listener");
+      return () => {};
+    },
+  });
+  await mirror.idle();
+  assert.deepStrictEqual(errors, ["no listener"]);
+  timers.find(({ ms }) => ms === 60e3).callback();
+  assert.strictEqual(attempts, 2);
+});
+
+test("failing request calls leave the mirroring alone", async (t) => {
+  h.useTempRoot(t);
+  const { gameId } = seed();
+  const offline = async () => {
+    throw new Error("offline");
+  };
+  const { mirror, store, watches, errors } = startListening(t, {
+    interruptedRequests: offline,
+    deleteRequestsBefore: offline,
+  });
+  await mirror.idle();
+  assert.deepStrictEqual(store.calls, [
+    ["writeGame", gameId, expected(gameId, "900")],
+  ]);
+  assert.strictEqual(watches.length, 1);
+  assert.deepStrictEqual(errors, ["offline", "offline"]);
+});
+
+test("every interrupted request is rejected, though one has gone", async (t) => {
+  h.useTempRoot(t);
+  const finished = [];
+  const { mirror, errors } = startListening(t, {
+    interruptedRequests: async () => ["gone", "stuck"],
+    async finishRequest(id, outcome) {
+      if (id === "gone") throw new Error("No document to update");
+      finished.push({ id, ...outcome });
+    },
+  });
+  await mirror.idle();
+  assert.deepStrictEqual(finished, [
+    { id: "stuck", status: "rejected", reason: "Interrupted" },
+  ]);
+  assert.deepStrictEqual(errors, ["No document to update"]);
+});
+
+test("idle waits for a request being handled", async (t) => {
+  h.useTempRoot(t);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { mirror, watches, finished } = startListening(t, {
+    claimRequest: () => held,
+  });
+  await mirror.idle();
+  watches[0].onRequest({ id: "r1", type: "move" });
+  let isIdle = false;
+  const idle = mirror.idle().then(() => (isIdle = true));
+  await settle();
+  assert.strictEqual(isIdle, false);
+
+  release(true);
+  await idle;
+  // With no date, it's too old to carry out
+  assert.deepStrictEqual(finished, [
+    { id: "r1", status: "rejected", reason: "Expired" },
+  ]);
 });
