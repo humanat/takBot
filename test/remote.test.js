@@ -153,4 +153,20 @@ test("a remote move that ends the game says who played it", async (t) => {
   const end = channel.sent.find((m) => /Game Ended R-0/.test(m.content));
   assert.ok(end, "the game-end message was sent");
   assert.ok(end.content.startsWith("<@111> played "), end.content);
+  assert.deepStrictEqual(end.allowedMentions, { users: [] });
+  for (const post of channel.sent.slice(-2)) {
+    assert.deepStrictEqual(post.allowedMentions, { users: [] });
+  }
+});
+
+test("a remote move in a channel with no game data is refused with a reason", async (t) => {
+  const { channel } = setup(t);
+  fs.rmSync(
+    require("path").join(paths.channelDir(channel.id), "meta", "game.json"),
+  );
+  assert.deepStrictEqual(await move(channel, ann(), "a1"), {
+    ok: false,
+    error: "There is no ongoing game in this channel.",
+  });
+  assert.strictEqual(channel.sent.length, 0);
 });

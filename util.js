@@ -221,8 +221,21 @@ module.exports = {
     return !!module.exports.parsePly(cmd);
   },
 
+  // A remote action has no Discord message of its own to say who took it, so
+  // its post says so, and pings only whoever's turn it becomes (nobody when
+  // there is no next player). Other posts are left as they are.
+  remotePost(msg, text, nextPlayerId, did) {
+    if (!msg.isRemote) return { content: text };
+    return {
+      content: `<@${msg.author.id}> ${did} ${text}`,
+      allowedMentions: { users: nextPlayerId ? [nextPlayerId] : [] },
+    };
+  },
+
   async handleMove(msg, raw) {
-    if (!module.exports.isGameOngoing(msg)) {
+    const gameData =
+      module.exports.isGameOngoing(msg) && module.exports.getGameData(msg);
+    if (!gameData) {
       return msg.isRemote
         ? module.exports.sendMessage(
             msg,
@@ -231,9 +244,6 @@ module.exports = {
           )
         : undefined;
     }
-
-    let gameData = module.exports.getGameData(msg);
-    if (!gameData) return;
 
     if (!module.exports.isPlayer(msg.author.id, gameData)) {
       return msg.isRemote
@@ -297,13 +307,6 @@ module.exports = {
     let nextPlayer = gameData.player1Id;
     if (gameData.turnMarker === "1") nextPlayer = gameData.player2Id;
 
-    // A remote move has no Discord message of its own to say who played it,
-    // so the post says so, without pinging the mover.
-    const playedBy = msg.isRemote ? `<@${msg.author.id}> played ` : "";
-    const sendOptions = msg.isRemote
-      ? { allowedMentions: { users: [nextPlayer] } }
-      : undefined;
-
     module.exports.clearDrawOffer(msg);
 
     if (!canvas.isGameEnd) {
@@ -316,12 +319,13 @@ module.exports = {
         ply,
         comments,
       );
-      await module.exports.sendPngToDiscord(
+      const { content, ...options } = module.exports.remotePost(
         msg,
-        canvas,
-        playedBy + message,
-        sendOptions,
+        message,
+        nextPlayer,
+        "played",
       );
+      await module.exports.sendPngToDiscord(msg, canvas, content, options);
 
       module.exports.clearInactiveTimer(msg);
       module.exports.setInactiveTimer(msg, gameData, canvas);
@@ -341,15 +345,21 @@ module.exports = {
       }
       emitGameChanged(msg.channelId || msg.channel.id, "end", gameData.gameId);
       const echoPly = module.exports.formatPlyForEcho(gameData, canvas, ply);
-      const finalMessage = await module.exports.sendPngToDiscord(
+      const { content, ...options } = module.exports.remotePost(
         msg,
-        canvas,
-        `${playedBy}${echoPly} | GG <@${nextPlayer}>! Game Ended ${result}` +
+        `${echoPly} | GG <@${nextPlayer}>! Game Ended ${result}` +
           module.exports.formatComments(comments) +
           `\nHere's a link to the completed game:\nID: [${
             gameData.gameId
           }](${module.exports.getLink(gameData.gameId)})`,
-        sendOptions,
+        null,
+        "played",
+      );
+      const finalMessage = await module.exports.sendPngToDiscord(
+        msg,
+        canvas,
+        content,
+        options,
       );
       await module.exports.pinMessage(finalMessage);
       module.exports.clearInactiveTimer(msg);
@@ -1014,8 +1024,11 @@ module.exports = {
   async setDeleteTimer(msg) {
     const delay = DELETE_TIMER_MS;
     const timestamp = Math.round((new Date().getTime() + delay) / 1e3);
+    const notice = `This channel will self-destruct <t:${timestamp}:R> unless a new game is started (e.g. via \`/rematch\`).`;
     await msg.channel.send(
-      `This channel will self-destruct <t:${timestamp}:R> unless a new game is started (e.g. via \`/rematch\`).`,
+      msg.isRemote
+        ? { content: notice, allowedMentions: { users: [] } }
+        : notice,
     );
     createTimer(
       {
@@ -1099,7 +1112,7 @@ module.exports = {
     }
   },
 
-  async sendMessage(msg, content, ephemeral = false) {
+  async sendMessage(msg, content, ephemeral = false, options) {
     try {
       if (msg.isRemote && ephemeral) {
         if (!msg.rejection) msg.rejection = content;
@@ -1116,7 +1129,9 @@ module.exports = {
           ? await msg.fetchReply()
           : reply;
       }
-      return await msg.channel.send(payload);
+      return await msg.channel.send(
+        options?.allowedMentions ? { content: payload, ...options } : payload,
+      );
     } catch (err) {
       console.error(err);
     }

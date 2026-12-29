@@ -8,6 +8,7 @@ const h = require("./helpers");
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
 const draw = require("../commands/draw");
+const { createRemoteMessage, runRemote } = require("../remote");
 
 test("an offer is recorded", async (t) => {
   h.useTempRoot(t);
@@ -166,4 +167,59 @@ test("a game against oneself draws at once", async (t) => {
   assert.match(ix.replies[0].content, /^Draw accepted! Game Ended 1\/2-1\/2/);
   assert.strictEqual(util.isGameOngoing({ channel }), false);
   assert.ok(fs.readFileSync(paths.resultsFile(), "utf8").includes(", 1/2-1/2"));
+});
+
+const remoteDraw = (channel, member) =>
+  runRemote((m) => draw.execute(m), createRemoteMessage({ channel, member }));
+
+test("a remote draw offer pings only the opponent", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await remoteDraw(channel, ann());
+  assert.deepStrictEqual(channel.sent.at(-1), {
+    content: "<@111> offers a draw. <@222>, use `/draw` to accept.",
+    files: [],
+    pinned: false,
+    allowedMentions: { users: ["222"] },
+  });
+});
+
+test("a remote acceptance says who accepted, and pings nobody", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const game = h.seedGame(channel);
+  await draw.execute(h.interaction(channel, ann()));
+  await remoteDraw(channel, bob());
+  const [post, notice] = channel.sent;
+  assert.strictEqual(
+    post.content,
+    `<@222> accepted the draw. Draw accepted! Game Ended 1/2-1/2\nHere's a link to the completed game:\nID: [${game.gameId}](${util.getLink(game.gameId)})`,
+  );
+  assert.deepStrictEqual(post.allowedMentions, { users: [] });
+  assert.deepStrictEqual(notice.allowedMentions, { users: [] });
+  assert.strictEqual(channel.sent.length, 2);
+});
+
+test("an offer and acceptance through Discord are posted as before", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const game = h.seedGame(channel);
+  const offer = h.interaction(channel, ann());
+  await draw.execute(offer);
+  assert.deepStrictEqual(offer.replies, [
+    {
+      content: "<@111> offers a draw. <@222>, use `/draw` to accept.",
+      ephemeral: false,
+    },
+  ]);
+  const accept = h.interaction(channel, bob());
+  await draw.execute(accept);
+  assert.deepStrictEqual(accept.replies, [
+    {
+      content: `Draw accepted! Game Ended 1/2-1/2\nHere's a link to the completed game:\nID: [${game.gameId}](${util.getLink(game.gameId)})`,
+      ephemeral: false,
+    },
+  ]);
+  assert.strictEqual(channel.sent[0].allowedMentions, undefined);
 });

@@ -10,6 +10,7 @@ const {
   getTurnMessage,
   isGameOngoing,
   isPlayer,
+  remotePost,
   sendMessage,
   sendPngToDiscord,
   setInactiveTimer,
@@ -64,6 +65,12 @@ module.exports = {
     clearInactiveTimer(interaction);
     setInactiveTimer(interaction, gameData, canvas);
 
-    return sendPngToDiscord(interaction, canvas, message);
+    const { content, ...options } = remotePost(
+      interaction,
+      message,
+      gameData[`player${canvas.player}Id`],
+      "undid their move.",
+    );
+    return sendPngToDiscord(interaction, canvas, content, options);
   },
 };

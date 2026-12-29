@@ -7,7 +7,9 @@ const {
   clearInactiveTimer,
   getGameData,
   getLink,
+  isGameOngoing,
   pinMessage,
+  remotePost,
   renameChannel,
   sendMessage,
   setDeleteTimer,
@@ -20,7 +22,7 @@ module.exports = {
   async execute(interaction) {
     let gameData = getGameData(interaction);
 
-    if (!gameData) {
+    if (!gameData || !isGameOngoing(interaction)) {
       return sendMessage(
         interaction,
         "There is no ongoing game in this channel.",
@@ -51,11 +53,19 @@ module.exports = {
       });
     }
     emitGameChanged(interaction.channel.id, "end", gameData.gameId);
-    const finalMessage = await sendMessage(
+    const { content, ...options } = remotePost(
       interaction,
       `GG <@${nextPlayer}>! Game Ended ${result}\nHere's a link to the completed game:\nID: [${
         gameData.gameId
       }](${getLink(gameData.gameId)})`,
+      null,
+      "resigned.",
+    );
+    const finalMessage = await sendMessage(
+      interaction,
+      content,
+      false,
+      options,
     );
     clearInactiveTimer(interaction);
     setDeleteTimer(interaction);

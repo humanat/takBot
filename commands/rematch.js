@@ -10,6 +10,7 @@ const {
   getTurnMessage,
   isGameOngoing,
   isPlayer,
+  remotePost,
   saveGameData,
   sendMessage,
   sendPngToDiscord,
@@ -91,7 +92,13 @@ module.exports = {
       interaction.channel.id,
       gameData.gameId,
     );
-    sendPngToDiscord(interaction, canvas, message);
+    const { content, ...options } = remotePost(
+      interaction,
+      message,
+      gameData[`player${canvas.player}Id`],
+      "started a rematch.",
+    );
+    sendPngToDiscord(interaction, canvas, content, options);
 
     clearDeleteTimer(interaction);
     setInactiveTimer(interaction, gameData, canvas);

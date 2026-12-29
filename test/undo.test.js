@@ -8,6 +8,9 @@ const h = require("./helpers");
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
 const undo = require("../commands/undo");
+const { createRemoteMessage, runRemote } = require("../remote");
+
+const remote = (channel, member) => createRemoteMessage({ channel, member });
 
 test("the last mover undoes their move", async (t) => {
   h.useTempRoot(t);
@@ -52,4 +55,29 @@ test("there's nothing to undo at the start", async (t) => {
   assert.deepStrictEqual(ix.replies, [
     { content: "There's nothing to undo.", ephemeral: true },
   ]);
+});
+
+const UNDONE =
+  "Undo complete!\nYour turn 1, <@111>.\nType a valid move in [PTN](<https://ustak.org/portable-tak-notation/>) to play.";
+
+test("a remote undo says who undid, and pings only the next player", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await h.play(channel, ["a1"]);
+  await runRemote((m) => undo.execute(m), remote(channel, ann()));
+  const post = channel.sent.at(-1);
+  assert.strictEqual(post.content, `<@111> undid their move. ${UNDONE}`);
+  assert.deepStrictEqual(post.allowedMentions, { users: ["111"] });
+});
+
+test("an undo through Discord is posted as before", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await h.play(channel, ["a1"]);
+  const ix = h.interaction(channel, ann());
+  await undo.execute(ix);
+  assert.deepStrictEqual(Object.keys(ix.replies[0]), ["content", "files"]);
+  assert.strictEqual(ix.replies[0].content, UNDONE);
 });

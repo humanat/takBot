@@ -17,6 +17,8 @@ const bob = () => h.fakeMember("222", "Bob");
 const URL = "https://x.test/g/G";
 const WATCH = `\n[Watch live on PTN Ninja](<${URL}>)`;
 const config = { appUrl: "https://x.test", guilds: { g1: {} } };
+// A remote start's first post says who started it
+const STARTED = "<@111> started a game from PTN Ninja. ";
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 function useLink(t, fn = () => URL) {
@@ -108,7 +110,7 @@ test("a failing link function costs only the link", (t) => {
 test("the start post, the rematch post and /link carry the live link", async (t) => {
   useLink(t);
   const { thread, gameId, post } = await start();
-  assert.strictEqual(post, turnMessage(thread) + WATCH);
+  assert.strictEqual(post, STARTED + turnMessage(thread) + WATCH);
   // The mirrored game's link alone, in place of the permalink
   assert.strictEqual(await link(thread), `<${URL}>`);
   const again = await playRematch(thread);
@@ -118,7 +120,7 @@ test("the start post, the rematch post and /link carry the live link", async (t)
 test("with no live link, the posts and /link are as they were", async (t) => {
   useLink(t, null);
   const { thread, gameId, post } = await start();
-  assert.strictEqual(post, turnMessage(thread));
+  assert.strictEqual(post, STARTED + turnMessage(thread));
   assert.strictEqual(await link(thread), util.getLink(gameId));
   const again = await playRematch(thread);
   assert.strictEqual(again, turnMessage(thread));
@@ -149,7 +151,7 @@ for (const [what, options, params] of [
   test(`${what} gets no live link`, async (t) => {
     useMirror(t, options);
     const { thread, post } = await start(params);
-    assert.doesNotMatch(post, /PTN Ninja/);
+    assert.doesNotMatch(post, /Watch live/);
     assert.doesNotMatch(await link(thread), /x\.test/);
   });
 }
@@ -237,7 +239,7 @@ test("a guild lookup that never ends holds the first post for 2 seconds at most"
 
   timers[0].callback();
   await started;
-  assert.strictEqual(thread.sent[0].content, turnMessage(thread));
+  assert.strictEqual(thread.sent[0].content, STARTED + turnMessage(thread));
 });
 
 test("a move made during the guild lookup keeps its inactivity timer", async (t) => {
@@ -273,5 +275,5 @@ test("a guild lookup that fails leaves the game to start without the link", asyn
     throw new Error("no guild");
   });
   const { thread, post } = await start();
-  assert.strictEqual(post, turnMessage(thread));
+  assert.strictEqual(post, STARTED + turnMessage(thread));
 });

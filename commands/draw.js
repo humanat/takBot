@@ -9,6 +9,7 @@ const {
   isGameOngoing,
   isPlayer,
   pinMessage,
+  remotePost,
   renameChannel,
   saveGameData,
   sendMessage,
@@ -78,11 +79,19 @@ module.exports = {
         });
       }
       emitGameChanged(interaction.channel.id, "end", gameData.gameId);
-      const finalMessage = await sendMessage(
+      const { content, ...options } = remotePost(
         interaction,
         `Draw accepted! Game Ended ${result}\nHere's a link to the completed game:\nID: [${
           gameData.gameId
         }](${getLink(gameData.gameId)})`,
+        null,
+        "accepted the draw.",
+      );
+      const finalMessage = await sendMessage(
+        interaction,
+        content,
+        false,
+        options,
       );
       clearInactiveTimer(interaction);
       setDeleteTimer(interaction);
@@ -98,9 +107,21 @@ module.exports = {
     saveGameData(interaction, { gameData });
     emitGameChanged(interaction.channel.id, "drawOffer", gameData.gameId);
 
+    // The usual wording already begins by naming who offers
+    const request = `<@${opponentId}>, use \`/draw\` to accept.`;
+    const { content, ...options } = remotePost(
+      interaction,
+      request,
+      opponentId,
+      "offers a draw.",
+    );
     return sendMessage(
       interaction,
-      `<@${interaction.member.id}> offers a draw. <@${opponentId}>, use \`/draw\` to accept.`,
+      interaction.isRemote
+        ? content
+        : `<@${interaction.member.id}> offers a draw. ${request}`,
+      false,
+      options,
     );
   },
 };

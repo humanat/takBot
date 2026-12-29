@@ -11,6 +11,7 @@ const {
   getTurnMessage,
   isGameChannel,
   isGameOngoing,
+  remotePost,
   saveGameData,
   sendMessage,
   sendPngToDiscord,
@@ -18,6 +19,8 @@ const {
   setTheme,
   withLiveLink,
 } = require("../util");
+
+const STARTED = "started a game from PTN Ninja.";
 
 // The most the first board post waits to learn the channel's guild
 const GUILD_LOOKUP_CAP_MS = 2000;
@@ -271,7 +274,10 @@ async function startGame(msg, opponent, params = {}) {
   // bots, and execute alone knows takBot's own id.)
   if (!opponent) {
     return sendMessage(msg, "Invalid opponent", true);
-  } else if (msg.isRemote && opponent.bot) {
+  } else if (
+    msg.isRemote &&
+    (opponent.user ? opponent.user.bot : opponent.bot)
+  ) {
     return sendMessage(msg, BOT_OPPONENT_MESSAGE, true);
   }
   // For remote callers: execute checks first, to keep its reply order.
@@ -300,6 +306,9 @@ async function startGame(msg, opponent, params = {}) {
   let tps = params.tps;
   let tpsParsed;
   let size;
+  if (tps != null && typeof tps !== "string") {
+    return sendMessage(msg, "Invalid TPS notation", true);
+  }
   if (tps) {
     // TPS
     tpsParsed = parseTPS(tps);
@@ -311,7 +320,7 @@ async function startGame(msg, opponent, params = {}) {
     // Size
     size = params.size || 6;
     tps = size;
-    if (size < 3 || size > 8) {
+    if (!isInt(size) || size < 3 || size > 8) {
       return sendMessage(msg, "Invalid board size.", true);
     }
   }
@@ -393,7 +402,13 @@ async function startGame(msg, opponent, params = {}) {
         name: channelName,
       });
       destination = { channel };
-      await sendMessage(msg, `<#${channel.id}>`);
+      const { content, ...options } = remotePost(
+        msg,
+        `<#${channel.id}>`,
+        null,
+        STARTED,
+      );
+      await sendMessage(msg, content, false, options);
       await channel.members.add(player1.id);
       await channel.members.add(player2.id);
     } catch (err) {
@@ -447,7 +462,13 @@ async function startGame(msg, opponent, params = {}) {
     destination.channel.id,
     gameData.gameId,
   );
-  sendPngToDiscord(destination, canvas, message);
+  const { content, ...options } = remotePost(
+    msg,
+    message,
+    gameData[`player${canvas.player}Id`],
+    STARTED,
+  );
+  sendPngToDiscord(destination, canvas, content, options);
 
   if (msg.isRemote) {
     msg.result = { gameId: gameData.gameId, channelId: destination.channel.id };

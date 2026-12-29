@@ -85,6 +85,37 @@ test("a rematch of a game started from a custom TPS posts the same first board",
   assert.strictEqual(ix.replies[0].files[0].name, start.files[0].name);
   assert.strictEqual(
     ix.replies[0].content,
-    start.content.replace("<@111>", "<@222>"),
+    start.content
+      .replace("<@111> started a game from PTN Ninja. ", "")
+      .replace("<@111>", "<@222>"),
   );
+});
+
+const FIRST_POST =
+  "Your turn 1, <@222>.\nType a valid move in [PTN](<https://ustak.org/portable-tak-notation/>) to play.";
+
+test("a remote rematch says who started it, and pings only the next player", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await resign.execute(h.interaction(channel, ann()));
+  const { createRemoteMessage, runRemote } = require("../remote");
+  await runRemote(
+    (m) => rematch.execute(m),
+    createRemoteMessage({ channel, member: ann() }),
+  );
+  const post = channel.sent.at(-1);
+  assert.strictEqual(post.content, `<@111> started a rematch. ${FIRST_POST}`);
+  assert.deepStrictEqual(post.allowedMentions, { users: ["222"] });
+});
+
+test("a rematch through Discord is posted as before", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await resign.execute(h.interaction(channel, ann()));
+  const ix = h.interaction(channel, ann());
+  await rematch.execute(ix);
+  assert.deepStrictEqual(Object.keys(ix.replies[0]), ["content", "files"]);
+  assert.strictEqual(ix.replies[0].content, FIRST_POST);
 });

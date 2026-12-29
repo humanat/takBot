@@ -156,3 +156,74 @@ test("a remote start with every option set to a valid, non-default value succeed
   assert.strictEqual(game.inactiveInterval, 6048e5);
   assert.strictEqual(game.flats2, 15);
 });
+
+const firstPost = (nextId) =>
+  `Your turn 1, <@${nextId}>.\nType a valid move in [PTN](<https://ustak.org/portable-tak-notation/>) to play.`;
+
+test("a remote start says who started it, and pings only the next player", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  await remoteStart(home, { color: "black" });
+  const thread = home.createdThreads[0];
+  const post = thread.sent.at(-1);
+  assert.strictEqual(
+    post.content,
+    `<@111> started a game from PTN Ninja. ${firstPost("222")}`,
+  );
+  assert.deepStrictEqual(post.allowedMentions, { users: ["222"] });
+  assert.deepStrictEqual(home.sent, [
+    {
+      content: `<@111> started a game from PTN Ninja. <#${thread.id}>`,
+      files: [],
+      pinned: false,
+      allowedMentions: { users: [] },
+    },
+  ]);
+});
+
+test("a game started through Discord is posted as before", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  const ix = h.interaction(home, ann());
+  ix.options = h.options({ opponent: bob(), color: 1 });
+  await tak.execute(ix, { user: { id: "999" } });
+  const thread = home.createdThreads[0];
+  assert.deepStrictEqual(ix.replies, [
+    { content: `<#${thread.id}>`, ephemeral: false },
+  ]);
+  assert.strictEqual(thread.sent[0].content, firstPost("111"));
+  assert.strictEqual(thread.sent[0].allowedMentions, undefined);
+});
+
+test("a remote start refuses a guild member who is a bot", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  const opponent = h.fakeMember("999", "takBot");
+  opponent.user.bot = true;
+  const msg = createRemoteMessage({ channel: home, member: ann() });
+  assert.deepStrictEqual(
+    await runRemote((m) => startGame(m, opponent, {}), msg),
+    {
+      ok: false,
+      error:
+        "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!",
+    },
+  );
+  assert.strictEqual(home.createdThreads.length, 0);
+});
+
+test("a size that isn't whole, or a TPS that isn't text, is a rejection", async (t) => {
+  h.useTempRoot(t);
+  for (const [params, error] of [
+    [{ size: 5.5 }, "Invalid board size."],
+    [{ tps: 5 }, "Invalid TPS notation"],
+  ]) {
+    const home = h.fakeChannel("500", "tak-challenges");
+    assert.deepStrictEqual(await remoteStart(home, params), {
+      ok: false,
+      error,
+    });
+    assert.strictEqual(home.createdThreads.length, 0);
+  }
+  assert.deepStrictEqual(fs.readdirSync(path.join(paths.getRoot(), "ptn")), []);
+});
