@@ -99,16 +99,13 @@ test("a missing player is skipped", async () => {
   assert.deepStrictEqual(store.writes, [bob]);
 });
 
-test("a user that can't be fetched is written once with no avatar", async () => {
+test("a user that can't be fetched is written once, without an avatar", async () => {
   const { store, client, errors, sync } = setup({
     client: fakeClient({ 222: "bob.png" }),
   });
   await sync(game());
   await sync(game());
-  assert.deepStrictEqual(store.writes, [
-    ["111", { name: "Ann", avatar: null }],
-    bob,
-  ]);
+  assert.deepStrictEqual(store.writes, [["111", { name: "Ann" }], bob]);
   assert.deepStrictEqual(errors, ["Unknown user 111", "Unknown user 111"]);
 
   client.avatars[111] = "ann.png";

@@ -315,3 +315,43 @@ test("a player's profile is written, and stays connected", async (t) => {
   assert.strictEqual(second.avatar, "new.png");
   assert.strictEqual(second.connected, true);
 });
+
+test("a stored avatar survives a sync whose fetch fails", async (t) => {
+  h.useTempRoot(t);
+  let fetchFails = false;
+  const client = {
+    channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+    users: {
+      fetch: async (id) => {
+        if (fetchFails) throw new Error(`Unknown user ${id}`);
+        return { displayAvatarURL: () => "ann.png" };
+      },
+    },
+  };
+  const config = { projectId, collectionPrefix: "a_", guilds: { g1: {} } };
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const { gameId } = h.seedGame(channel);
+  const errors = [];
+  // A store of its own remembers nothing written, as after a restart
+  const sync = () =>
+    syncGame(
+      {
+        store: openStore(config),
+        config,
+        client,
+        onError: (err) => errors.push(err.message),
+      },
+      { channelId: "900", gameId },
+    );
+  const profile = db.collection("a_profiles").doc("111");
+
+  await sync();
+  assert.strictEqual((await profile.get()).data().avatar, "ann.png");
+  await profile.set({ name: "Old" }, { merge: true });
+  fetchFails = true;
+  await sync();
+  assert.deepStrictEqual(errors, ["Unknown user 111", "Unknown user 222"]);
+  const stored = (await profile.get()).data();
+  assert.strictEqual(stored.name, "Ann");
+  assert.strictEqual(stored.avatar, "ann.png");
+});

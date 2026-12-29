@@ -20,8 +20,9 @@ async function syncPlayer(
   name,
 ) {
   const last = written.get(discordId);
-  // A fetch that fails leaves an avatar already written as it is
-  let avatar = last?.avatar ?? null;
+  // A fetch that fails leaves a stored avatar as it is: this process writes the
+  // one it last wrote, or none if it hasn't written one, as after a restart
+  let avatar = last?.avatar;
   try {
     const user = await client.users.fetch(discordId);
     avatar = user.displayAvatarURL({ size: 128 });
@@ -30,7 +31,10 @@ async function syncPlayer(
   }
   if (last && last.name === name && last.avatar === avatar) return;
   try {
-    await store.writeProfile(discordId, { name, avatar });
+    await store.writeProfile(
+      discordId,
+      avatar === undefined ? { name } : { name, avatar },
+    );
     written.set(discordId, { name, avatar });
   } catch (err) {
     // Not recorded as written, so the next sync tries again

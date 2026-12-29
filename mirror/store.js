@@ -146,11 +146,11 @@ function openStore(config) {
     },
 
     // Merged, as the web app keeps whether the player is connected here too
-    async writeProfile(discordId, { name, avatar }) {
+    async writeProfile(discordId, profile) {
       await db
         .collection(profiles)
         .doc(discordId)
-        .set({ name, avatar, updatedAt: new Date() }, { merge: true });
+        .set({ ...profile, updatedAt: new Date() }, { merge: true });
     },
 
     async deleteGame(gameId) {
