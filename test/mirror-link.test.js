@@ -43,8 +43,10 @@ function useMirror(t, { guildId = "g1", ...overrides } = {}) {
   ]) {
     store[method] = async () => {};
   }
+  store.writeProfile = async () => {};
   const client = {
     channels: { fetch: async () => ({ guildId, parentId: "p1" }) },
+    users: h.fakeUsers(),
   };
   mirror = mirrorModule.start(client, {
     config: { ...config, ...overrides },

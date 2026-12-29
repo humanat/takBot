@@ -161,6 +161,11 @@ async function play(channel, plies) {
   }
 }
 
+// client.users, for a mirror: every user can be fetched, with no avatar
+const fakeUsers = () => ({
+  fetch: async () => ({ displayAvatarURL: () => "" }),
+});
+
 // Write a game the way /tak does, and return its gameData.
 function seedGame(channel, overrides = {}) {
   const gameData = {
@@ -191,4 +196,5 @@ module.exports = {
   options,
   play,
   seedGame,
+  fakeUsers,
 };

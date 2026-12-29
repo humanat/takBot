@@ -10,6 +10,7 @@ const paths = require("../paths");
 const { getGameData, setLiveLink } = require("../util");
 const { buildGame, isHiddenWhileOngoing } = require("./build");
 const { loadConfig } = require("./config");
+const profiles = require("./profiles");
 const { createQueue } = require("./queue");
 const { openStore } = require("./store");
 
@@ -91,7 +92,8 @@ async function syncGame(
   const discord = await resolveDiscord(client, channelId, onError);
   if (!discord || !Object.hasOwn(config.guilds, discord.guildId)) return;
   // Read only now, as a rematch may have started during the fetch
-  const currentId = getGameData({ channelId })?.gameId;
+  const gameData = getGameData({ channelId });
+  const currentId = gameData?.gameId;
   if (!currentId) return;
 
   const documents = build({
@@ -108,6 +110,10 @@ async function syncGame(
   // Deleted during the write, the channel may have been marked gone before
   // this game said that it exists
   if (isChannelGone()) await store.markChannelGone(channelId);
+  // After a rematch, the players are the newer game's to write
+  if (currentId === gameId) {
+    await profiles.sync({ store, client, onError }, gameData);
+  }
 }
 
 // A job for every game a channel has

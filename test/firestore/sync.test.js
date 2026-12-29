@@ -39,6 +39,7 @@ test("a game played in Discord is in Firestore", async (t) => {
   h.useTempRoot(t);
   const client = {
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+    users: h.fakeUsers(),
   };
   const mirror = start(client, {
     config: { projectId, collectionPrefix: "s_", guilds: { g1: {} } },
@@ -95,6 +96,7 @@ test("games before a rematch end, keep their players and lose their channel", as
   h.useTempRoot(t);
   const client = {
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+    users: h.fakeUsers(),
   };
   const config = { projectId, collectionPrefix: "r_", guilds: { g1: {} } };
   const store = openStore(config);
@@ -138,6 +140,7 @@ test("an ending that wasn't written survives its channel's deletion", async (t) 
   h.useTempRoot(t);
   const client = {
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+    users: h.fakeUsers(),
   };
   const config = { projectId, collectionPrefix: "d_", guilds: { g1: {} } };
   const store = openStore(config);
@@ -191,6 +194,7 @@ test("starting puts right the stored games a restart left ongoing", async (t) =>
   h.useTempRoot(t);
   const client = {
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+    users: h.fakeUsers(),
   };
   const config = { projectId, collectionPrefix: "o_", guilds: { g1: {} } };
   const store = openStore(config);
@@ -249,6 +253,7 @@ test("starting leaves another server's ongoing game as it is", async (t) => {
   h.useTempRoot(t);
   const client = {
     channels: { fetch: async () => ({ guildId: "g2", parentId: "500" }) },
+    users: h.fakeUsers(),
   };
   const config = { projectId, collectionPrefix: "g_", guilds: { g2: {} } };
   const store = openStore(config);
@@ -273,4 +278,40 @@ test("starting leaves another server's ongoing game as it is", async (t) => {
   assert.deepStrictEqual((await ref.get()).data(), stored);
   const root = await ref.collection("branches").doc("root").get();
   assert.strictEqual(root.exists, true);
+});
+
+test("a player's profile is written, and stays connected", async (t) => {
+  h.useTempRoot(t);
+  const avatars = { 111: "ann.png", 222: "bob.png" };
+  const client = {
+    channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+    users: {
+      fetch: async (id) => ({ displayAvatarURL: () => avatars[id] }),
+    },
+  };
+  const config = { projectId, collectionPrefix: "p_", guilds: { g1: {} } };
+  const store = openStore(config);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const { gameId } = h.seedGame(channel);
+  const sync = () =>
+    syncGame({ store, config, client }, { channelId: "900", gameId });
+  const profile = db.collection("p_profiles").doc("111");
+
+  await sync();
+  const first = (await profile.get()).data();
+  assert.deepStrictEqual(Object.keys(first).sort(), [
+    "avatar",
+    "name",
+    "updatedAt",
+  ]);
+  assert.strictEqual(first.name, "Ann");
+  assert.strictEqual(first.avatar, "ann.png");
+
+  // As the web app does when the account is linked
+  await profile.set({ connected: true }, { merge: true });
+  avatars[111] = "new.png";
+  await sync();
+  const second = (await profile.get()).data();
+  assert.strictEqual(second.avatar, "new.png");
+  assert.strictEqual(second.connected, true);
 });

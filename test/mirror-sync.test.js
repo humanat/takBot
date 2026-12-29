@@ -29,6 +29,8 @@ function fakeStore(overrides = {}) {
     collection: "t_gamesPublic",
     // Not a call: it's made once, at every start
     ongoingGames: overrides.ongoingGames || (async () => []),
+    // Nor these, which mirror-profiles.test.js covers
+    writeProfile: async () => {},
   };
   for (const method of [
     "writeGame",
@@ -48,6 +50,7 @@ function fakeClient(fetch = async () => ({ guildId: "g1", parentId: "p1" })) {
   const fetched = [];
   return {
     fetched,
+    users: h.fakeUsers(),
     channels: {
       fetch(id) {
         fetched.push(id);

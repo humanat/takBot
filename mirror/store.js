@@ -69,6 +69,7 @@ function openStore(config) {
   }
   const db = openDatabase(config);
   const collection = `${config.collectionPrefix || ""}gamesPublic`;
+  const profiles = `${config.collectionPrefix || ""}profiles`;
 
   function refs(gameId) {
     const game = db.collection(collection).doc(gameId);
@@ -142,6 +143,14 @@ function openStore(config) {
           guildId: game.get("discord.guildId"),
         }))
         .filter(({ channelId }) => channelId);
+    },
+
+    // Merged, as the web app keeps whether the player is connected here too
+    async writeProfile(discordId, { name, avatar }) {
+      await db
+        .collection(profiles)
+        .doc(discordId)
+        .set({ name, avatar, updatedAt: new Date() }, { merge: true });
     },
 
     async deleteGame(gameId) {

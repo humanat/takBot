@@ -63,6 +63,7 @@ test("importing over a mirrored game keeps its players and channel", async (t) =
   h.useTempRoot(t);
   const client = {
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
+    users: h.fakeUsers(),
   };
   const config = { projectId, collectionPrefix: "l_", guilds: { g1: {} } };
   const store = openStore(config);

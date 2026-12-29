@@ -35,6 +35,8 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 - `appUrl`: where PTN Ninja is, for the links takBot posts. An `http://` or `https://` URL, or `null` for no links.
 - `guilds`: the servers whose games are mirrored, by guild ID.
 
+Each player of a mirrored game also gets a public profile (name and avatar) in the `profiles` collection, under the same prefix, by Discord ID.
+
 Blind games are mirrored only once they end. Games started with the scratch board off are mirrored as they're played, with the scratch board and analysis off in PTN Ninja until they end.
 
 `npm test` runs the tests. `npm run test:firestore` runs the Firestore tests against the emulator; it needs Java, and downloads `firebase-tools@13` through npx.
