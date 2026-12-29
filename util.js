@@ -363,8 +363,14 @@ module.exports = {
       );
       await module.exports.pinMessage(finalMessage);
       module.exports.clearInactiveTimer(msg);
-      module.exports.setDeleteTimer(msg);
-      return module.exports.renameChannel(msg, false);
+      const timed = module.exports.setDeleteTimer(msg);
+      // Its timer is written only once its notice is sent, which for a remote
+      // caller must come before the channel's next action
+      if (msg.isRemote) await timed.catch(console.error);
+      // A rename can be held back for minutes, which a remote caller's next
+      // action in the channel mustn't wait out
+      const renamed = module.exports.renameChannel(msg, false);
+      return msg.isRemote ? undefined : renamed;
     }
   },
 

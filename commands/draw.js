@@ -94,9 +94,15 @@ module.exports = {
         options,
       );
       clearInactiveTimer(interaction);
-      setDeleteTimer(interaction);
+      const timed = setDeleteTimer(interaction);
+      // Its timer is written only once its notice is sent, which for a remote
+      // caller must come before the channel's next action
+      if (interaction.isRemote) await timed.catch(console.error);
       await pinMessage(finalMessage);
-      return renameChannel(interaction, false);
+      // A rename can be held back for minutes, which a remote caller's next
+      // action in the channel mustn't wait out
+      const renamed = renameChannel(interaction, false);
+      return interaction.isRemote ? undefined : renamed;
     }
 
     // No valid offer: record this player's draw offer.

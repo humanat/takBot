@@ -8,6 +8,7 @@ const { gameEvents } = require("../events");
 const { createHandler, MAX_AGE_MS } = require("../mirror/requests");
 const { parsePtn } = require("../mirror/ptn");
 const resign = require("../commands/resign");
+const draw = require("../commands/draw");
 const rematch = require("../commands/rematch");
 const h = require("./helpers");
 
@@ -45,7 +46,18 @@ function setup(t, { seed, config } = {}) {
     if (!map.has(id)) throw new Error("Unknown");
     return map.get(id);
   };
-  const guild = { members: { fetch: fetchFrom(members) } };
+  // As discord.js does, a fetch that isn't forced is answered from the cache,
+  // which still holds those who have left
+  const cache = new Map(members);
+  const memberFetches = [];
+  const guild = {
+    members: {
+      async fetch(options) {
+        memberFetches.push(options);
+        return fetchFrom(options.force ? members : cache)(options.user);
+      },
+    },
+  };
   const client = {
     channels: { fetch: fetchFrom(channels) },
     guilds: { fetch: fetchFrom(new Map([[GUILD, guild]])) },
@@ -103,6 +115,7 @@ function setup(t, { seed, config } = {}) {
     game,
     channels,
     members,
+    memberFetches,
     client,
     store,
     finished,
@@ -291,6 +304,34 @@ test("an opponent who isn't in the server is refused", async (t) => {
     world,
     world.request("newGame", { opponentId: "444" }),
     "Opponent not in the server",
+  );
+});
+
+test("members are asked of Discord, not the cache", async (t) => {
+  const world = setup(t);
+  await world.handle(world.request("newGame", { opponentId: "222" }));
+  assert.deepStrictEqual(world.memberFetches, [
+    { user: "111", force: true },
+    { user: "222", force: true },
+  ]);
+});
+
+test("a ply of 500 characters is taken", async (t) => {
+  const world = setup(t);
+  const ply = `a1 {${"x".repeat(495)}}`;
+  assert.strictEqual(ply.length, 500);
+  await world.handle(world.request("move", { ply, plyIndex: 0 }));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+});
+
+test("a ply of 501 characters is an invalid request", async (t) => {
+  const world = setup(t);
+  const ply = `a1 {${"x".repeat(496)}}`;
+  assert.strictEqual(ply.length, 501);
+  await assertRejected(
+    world,
+    world.request("move", { ply, plyIndex: 0 }),
+    "Invalid request",
   );
 });
 
@@ -486,10 +527,10 @@ test("a rematch made while the request is being checked is not moved in", async 
   const guild = await world.client.guilds.fetch(GUILD);
   const fetchMember = guild.members.fetch;
   let before;
-  guild.members.fetch = async (id) => {
+  guild.members.fetch = async (options) => {
     await rematch.execute(h.interaction(world.channel, ann()));
     before = snapshot(world.root);
-    return fetchMember(id);
+    return fetchMember(options);
   };
   await world.handle(world.request("move", movePayload, world.asBob));
   assert.deepStrictEqual(world.finished, [
@@ -547,3 +588,67 @@ test("a claim or a finish that fails is reported, not thrown", async (t) => {
   await world.handle(world.request("draw", { plyIndex: 0 }));
   assert.deepStrictEqual(world.errors, [failure, failure]);
 });
+
+// Each ends the game with its last step a rename, which Discord may hold back
+// for minutes
+for (const [how, seed, before, type, payload] of [
+  ["a resignation", {}, async () => {}, "resign", { plyIndex: 0 }],
+  [
+    "an accepted draw",
+    {},
+    (w) => draw.execute(h.interaction(w.channel, h.fakeMember("222", "Bob"))),
+    "draw",
+    { plyIndex: 0 },
+  ],
+  [
+    "a game-ending move",
+    { size: 3 },
+    (w) => h.play(w.channel, ["a3", "a1", "b1", "b3"]),
+    "move",
+    { ply: "c1", plyIndex: 4 },
+  ],
+]) {
+  test(
+    `a rematch after ${how} doesn't wait for the rename`,
+    {
+      timeout: 5000,
+    },
+    async (t) => {
+      const world = setup(t, { seed });
+      await before(world);
+      world.channel.setName = () => new Promise(() => {});
+      await Promise.all([
+        world.handle(world.request(type, payload)),
+        world.handle(world.request("rematch", {})),
+      ]);
+      const { gameId } = util.getGameData({ channel: world.channel });
+      assert.deepStrictEqual(world.finished, [
+        { id: "r1", status: "done" },
+        { id: "r2", status: "done", result: { gameId, channelId: THREAD } },
+      ]);
+    },
+  );
+
+  test(`${how}'s delete timer doesn't land on the rematch`, async (t) => {
+    const world = setup(t, { seed });
+    await before(world);
+    const send = world.channel.send;
+    let release;
+    world.channel.send = async (content) => {
+      const text = content.content || content;
+      if (/self-destruct/.test(text)) {
+        await new Promise((resolve) => (release = resolve));
+      }
+      return send(content);
+    };
+    await world.handle(world.request(type, payload));
+    const next = world.handle(world.request("rematch", {}));
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await next;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(world.finished[1].status, "done");
+    const timer = path.join(paths.channelDir(THREAD), "timers", "delete.json");
+    assert.strictEqual(fs.existsSync(timer), false);
+  });
+}

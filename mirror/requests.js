@@ -16,6 +16,9 @@ const { parsePtn } = require("./ptn");
 
 const MAX_AGE_MS = 5 * 60e3;
 const FAILED = "Something went wrong.";
+// Its comments go into the PTN and the mirrored game, which a browser could
+// otherwise grow without bound
+const MAX_PLY_LENGTH = 500;
 
 // Of a newGame payload, what is passed on to startGame
 const GAME_PARAMS = [
@@ -43,7 +46,10 @@ const isPlyIndex = ({ plyIndex }) => Number.isInteger(plyIndex);
 
 // What each type's payload must hold
 const PAYLOADS = {
-  move: (payload) => typeof payload.ply === "string" && isPlyIndex(payload),
+  move: (payload) =>
+    typeof payload.ply === "string" &&
+    payload.ply.length <= MAX_PLY_LENGTH &&
+    isPlyIndex(payload),
   undo: isPlyIndex,
   draw: isPlyIndex,
   resign: isPlyIndex,
@@ -209,7 +215,10 @@ function createHandler({
     return inTurn(`channel ${channelId}`, async () => {
       const guild = await fetched(client.guilds.fetch(guildId));
       const fetchMember = async (id) =>
-        guild && (await fetched(guild.members.fetch(id)));
+        guild &&
+        // Forced: without the members intent, nothing clears the cache of
+        // those who have left
+        (await fetched(guild.members.fetch({ user: id, force: true })));
       const member = await fetchMember(discordId);
       if (!member) return reject("Not in the server");
       let opponent;

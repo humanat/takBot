@@ -170,3 +170,17 @@ test("a remote move in a channel with no game data is refused with a reason", as
   });
   assert.strictEqual(channel.sent.length, 0);
 });
+
+test("a resignation typed in Discord still waits for the rename", async (t) => {
+  const { channel } = setup(t);
+  let release;
+  channel.setName = () => new Promise((resolve) => (release = resolve));
+  let isDone = false;
+  const done = resign
+    .execute(h.interaction(channel, ann()))
+    .then(() => (isDone = true));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.strictEqual(isDone, false);
+  release();
+  await done;
+});
