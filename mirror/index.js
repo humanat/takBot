@@ -10,6 +10,7 @@ const paths = require("../paths");
 const { getGameData, setLiveLink } = require("../util");
 const { buildGame, isHiddenWhileOngoing } = require("./build");
 const { loadConfig } = require("./config");
+const { discordFile, readDiscordFile, resolveDiscord } = require("./discord");
 const profiles = require("./profiles");
 const { createQueue } = require("./queue");
 const { createHandler } = require("./requests");
@@ -19,49 +20,6 @@ const DAY_MS = 24 * 60 * 60e3;
 // How long a finished request is kept, for the browser that made it
 const KEPT_MS = 3 * DAY_MS;
 const RELISTEN_MS = 60e3;
-
-function readDiscordFile(file) {
-  try {
-    const { guildId, parentId } = JSON.parse(fs.readFileSync(file, "utf8"));
-    return guildId ? { guildId, parentId } : null;
-  } catch {
-    // Absent or damaged: it's fetched again
-    return null;
-  }
-}
-
-const discordFile = (channelId) =>
-  path.join(paths.channelDir(channelId), "meta", "discord.json");
-
-// The channel's guild and parent, from its folder or else from Discord. null
-// when the channel can't be fetched, isn't in a guild or has no folder.
-async function resolveDiscord(client, channelId, onError = console.error) {
-  const file = discordFile(channelId);
-  const saved = readDiscordFile(file);
-  if (saved) return saved;
-
-  let channel;
-  try {
-    channel = await client.channels.fetch(channelId);
-  } catch (err) {
-    onError(err);
-    return null;
-  }
-  if (!channel?.guildId) return null;
-  const discord = {
-    guildId: channel.guildId,
-    parentId: channel.parentId ?? null,
-  };
-
-  try {
-    // Never makes the folder: it may have been deleted during the fetch
-    fs.writeFileSync(file, JSON.stringify(discord));
-  } catch (err) {
-    if (err.code === "ENOENT") return null;
-    onError(err);
-  }
-  return discord;
-}
 
 // Bring one game's documents up to date with takBot's files. Rejects only
 // when the store does, so that only that is retried.

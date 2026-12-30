@@ -91,6 +91,11 @@ function discordMessage(channel, member, content, type = 0) {
     author: member,
     member,
     content,
+    cleanContent: content,
+    attachments: new Map(),
+    webhookId: null,
+    createdTimestamp: Date.now(),
+    editedTimestamp: null,
     replies: [],
     async reply(payload) {
       this.replies.push(payload);

@@ -215,3 +215,46 @@ test("a waiting retry doesn't keep the process alive", async () => {
   await settle();
   assert.strictEqual(unrefs, 1);
 });
+
+test("past maxKeys, the oldest waiting key is dropped", async () => {
+  const { started, run, jobs } = controlledRun();
+  const timers = fakeTimers();
+  const dropped = [];
+  const queue = createQueue({
+    run,
+    ...timers,
+    maxKeys: 2,
+    onDrop: (key) => dropped.push(key),
+    onError() {},
+  });
+  queue.push("a", 1);
+  queue.push("b", 2);
+  await settle();
+  // b waits to be retried, while a is still running
+  started[1].reject(new Error("offline"));
+  await settle();
+  queue.push("c", 3);
+  await settle();
+  assert.deepStrictEqual(dropped, ["b"]);
+
+  // b's timer finds nothing to do
+  await timers.fire();
+  assert.deepStrictEqual(jobs(), [1, 2, 3]);
+  started[0].resolve();
+  started[2].resolve();
+  await queue.idle();
+});
+
+test("with every key running, the oldest is dropped and not retried", async () => {
+  const { started, run, jobs } = controlledRun();
+  const timers = fakeTimers();
+  const queue = createQueue({ run, ...timers, maxKeys: 1, onError() {} });
+  queue.push("a", 1);
+  queue.push("b", 2);
+  await settle();
+  started[0].reject(new Error("offline"));
+  started[1].resolve();
+  await queue.idle();
+  assert.deepStrictEqual(jobs(), [1, 2]);
+  assert.deepStrictEqual(timers.requested, []);
+});
