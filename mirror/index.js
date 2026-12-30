@@ -140,6 +140,7 @@ function listen({
   store,
   config,
   client,
+  chat,
   onError,
   setTimeout = global.setTimeout,
 }) {
@@ -170,7 +171,7 @@ function listen({
     return timer;
   }
 
-  const handle = createHandler({ store, config, client, onError });
+  const handle = createHandler({ store, config, client, chat, onError });
 
   function watch() {
     if (isStopped) return;
@@ -345,7 +346,7 @@ function start(
   });
   const requests =
     config.requests !== false
-      ? listen({ store, config, client, onError, setTimeout })
+      ? listen({ store, config, client, chat, onError, setTimeout })
       : null;
 
   return {

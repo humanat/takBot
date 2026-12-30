@@ -13,12 +13,15 @@ const draw = require("../commands/draw");
 const resign = require("../commands/resign");
 const rematch = require("../commands/rematch");
 const { parsePtn } = require("./ptn");
+const { postAs } = require("./webhook");
 
 const MAX_AGE_MS = 5 * 60e3;
 const FAILED = "Something went wrong.";
 // Of one Discord account
 const MAX_IN_FLIGHT = 5;
 const NEW_GAME_GAP_MS = 30e3;
+const MAX_CHATS = 5;
+const CHAT_WINDOW_MS = 15e3;
 const TOO_MANY = "Too many requests at once. Try again in a moment.";
 const TOO_FAST = "You're starting games too quickly. Try again in a moment.";
 // Of all of them: how many are being claimed, checked or carried out at once
@@ -29,6 +32,10 @@ const NOT_THERE = [10003, 10007, 10013, 50001];
 // Its comments go into the PTN and the mirrored game, which a browser could
 // otherwise grow without bound
 const MAX_PLY_LENGTH = 500;
+// Of a chat message, what Discord takes
+const MAX_TEXT_LENGTH = 2000;
+const SLOW_DOWN = "Slow down";
+const NO_CHAT = "Chat unavailable";
 
 // Of a newGame payload, what is passed on to startGame
 const GAME_PARAMS = [
@@ -64,6 +71,11 @@ const PAYLOADS = {
   draw: isPlyIndex,
   resign: isPlyIndex,
   rematch: () => true,
+  chat(payload) {
+    if (typeof payload.text !== "string") return false;
+    const { length } = payload.text.trim();
+    return length > 0 && length <= MAX_TEXT_LENGTH;
+  },
   newGame: (payload) =>
     isId(payload.opponentId) &&
     GAME_PARAMS.every(
@@ -162,8 +174,22 @@ function createLimits(now) {
   const starting = new Set();
   // When each account's last new game was started
   const started = new Map();
+  // When each account's recent chat messages were accepted
+  const chatted = new Map();
 
   return {
+    // Whether the account may send another chat message now, counting it if so
+    admitChat(discordId) {
+      for (const [id, times] of chatted) {
+        if (now() - times.at(-1) >= CHAT_WINDOW_MS) chatted.delete(id);
+      }
+      const recent = (chatted.get(discordId) || []).filter(
+        (at) => now() - at < CHAT_WINDOW_MS,
+      );
+      if (recent.length >= MAX_CHATS) return false;
+      chatted.set(discordId, [...recent, now()]);
+      return true;
+    },
     // Why the request is refused, or else what to call once it's finished
     admit({ type, discordId }) {
       for (const [id, at] of started) {
@@ -196,6 +222,7 @@ function createHandler({
   store,
   config,
   client,
+  chat,
   onError = console.error,
   now = Date.now,
 }) {
@@ -289,6 +316,27 @@ function createHandler({
     }
   }
 
+  // Post the message in the thread as its sender, and hand it to the mirror
+  async function say({ discordId, payload }, channel, member, finish) {
+    const reject = (reason) => finish("rejected", { reason });
+    if (!chat) return reject(NO_CHAT);
+    if (!limits.admitChat(discordId)) return reject(SLOW_DOWN);
+    let message;
+    try {
+      const text = payload.text.trim();
+      message = await postAs({ client, channel, member, text });
+    } catch (err) {
+      report(err);
+      return reject(NO_CHAT);
+    }
+    chat.record(message, {
+      discordId,
+      name: member.displayName,
+      avatar: member.displayAvatarURL({ size: 128 }),
+    });
+    finish("done");
+  }
+
   // The checks made as soon as it's claimed, without waiting for its turn:
   // where to carry it out, or null if it has been refused. finish calls
   // whenFinished, which takes it off its account's count.
@@ -341,6 +389,7 @@ function createHandler({
     if (type !== "newGame" && !isCurrent(channelId, gameId)) {
       return reject("Game unavailable");
     }
+    if (type === "chat") return say(request, channel, member, finish);
     if (AT_PLY.includes(type)) {
       const ptn = fs.readFileSync(paths.ptnFile(gameId), "utf8");
       if (parsePtn(ptn).plies.length !== payload.plyIndex) {

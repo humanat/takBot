@@ -1,6 +1,7 @@
 const { test, before, beforeEach } = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
+const { EventEmitter } = require("node:events");
 const { setTimeout: sleep } = require("timers/promises");
 const paths = require("../../paths");
 const h = require("../helpers");
@@ -147,6 +148,73 @@ test("a new game requested is started and mirrored", async (t) => {
 
   assert.strictEqual(request.status, "done");
   assert.strictEqual((await mirroredGame(request.result.gameId)).exists, true);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a chat requested is posted and mirrored", async (t) => {
+  const { gameId, client } = setup(t);
+  const id = "730000000000000001";
+  const channel = await client.channels.fetch("900");
+  const home = await client.channels.fetch("500");
+  Object.assign(channel, {
+    isThread: () => true,
+    parent: home,
+    messages: { fetch: async () => new Map() },
+  });
+  const posted = [];
+  home.fetchWebhooks = async () =>
+    new Map([
+      [
+        "1",
+        {
+          owner: { id: "999" },
+          token: "secret",
+          async send(options) {
+            posted.push(options);
+            return {
+              id,
+              channelId: options.threadId,
+              createdTimestamp: Date.now(),
+              cleanContent: options.content,
+              attachments: new Map(),
+            };
+          },
+        },
+      ],
+    ]);
+  const members = await client.guilds.fetch("g1");
+  const ann = await members.members.fetch({ user: ANN });
+  ann.displayAvatarURL = () => "ann.png";
+  Object.assign(client, {
+    user: { id: "999" },
+    on: EventEmitter.prototype.on,
+    off: EventEmitter.prototype.off,
+  });
+  const chat = db.collection("w_chat").doc(id);
+  await chat.delete();
+  const { mirror, errors } = await startMirror(t, client, { chat: true });
+
+  await requestRef("chat").set(
+    moveRequest(gameId, { type: "chat", payload: { text: "gg" } }),
+  );
+  const request = await answered("chat");
+  await mirror.idle();
+
+  assert.strictEqual(request.status, "done");
+  assert.strictEqual(posted.length, 1);
+  const { createdAt, ...stored } = (await chat.get()).data();
+  assert.ok(createdAt);
+  assert.deepStrictEqual(stored, {
+    gameId,
+    channelId: "900",
+    discordId: ANN,
+    name: "Ann",
+    avatar: "ann.png",
+    text: "gg",
+    editedAt: null,
+    plyIndex: 0,
+    via: "app",
+  });
   assert.deepStrictEqual(errors, []);
 });
 

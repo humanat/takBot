@@ -28,7 +28,7 @@ const TOO_FAST = "You're starting games too quickly. Try again in a moment.";
 const TOO_MANY = "Too many requests at once. Try again in a moment.";
 
 // A world with a game in a thread, a home channel, and Ann and Bob linked
-function setup(t, { seed, config } = {}) {
+function setup(t, { seed, config, chat } = {}) {
   const root = h.useTempRoot(t);
   const channel = h.fakeChannel(THREAD, "Ann-🆚-Bob");
   const home = h.fakeChannel(HOME, "tak-challenges");
@@ -100,6 +100,7 @@ function setup(t, { seed, config } = {}) {
       guilds: { [GUILD]: { homeChannelId: HOME } },
     },
     client,
+    chat,
     onError: (err) => errors.push(err),
     now: () => clock.time,
   });
@@ -934,4 +935,193 @@ test("a new game refused before any thread doesn't start the 30 seconds", async 
     r3: "done",
   });
   assert.strictEqual(world.home.createdThreads.length, 1);
+});
+
+// A world whose game thread can be posted in, recording what is posted and
+// what is handed to the chat mirror
+function chatSetup(t, { chat } = {}) {
+  const posted = [];
+  const recorded = [];
+  const world = setup(t, {
+    chat:
+      chat === undefined
+        ? { record: (msg, author) => recorded.push({ msg, author }) }
+        : chat,
+  });
+  const webhook = {
+    owner: { id: "999" },
+    token: "secret",
+    async send(options) {
+      posted.push(options);
+      return { id: `m${posted.length}` };
+    },
+  };
+  Object.assign(world.channel, {
+    isThread: () => true,
+    parentId: HOME,
+    parent: world.home,
+  });
+  world.home.fetchWebhooks = async () => new Map([["1", webhook]]);
+  world.client.user = { id: "999" };
+  for (const member of world.members.values()) {
+    member.displayAvatarURL = ({ size }) => `${member.id}.png?${size}`;
+  }
+  const say = (extra, text = "hello") => world.request("chat", { text }, extra);
+  return { ...world, webhook, posted, recorded, say };
+}
+
+const asCy = { uid: "u-cy", discordId: "333" };
+
+async function assertNotPosted(world, request, reason) {
+  await assertRejected(world, request, reason);
+  assert.deepStrictEqual(world.posted, []);
+  assert.deepStrictEqual(world.recorded, []);
+}
+
+test("a chat message is posted as its sender and recorded", async (t) => {
+  const world = chatSetup(t);
+  await world.handle(world.say({}, "  hello there \n"));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.deepStrictEqual(world.posted, [
+    {
+      content: "hello there",
+      username: "Ann",
+      avatarURL: "111.png?128",
+      threadId: THREAD,
+      allowedMentions: { parse: [] },
+    },
+  ]);
+  assert.deepStrictEqual(world.recorded, [
+    {
+      msg: { id: "m1" },
+      author: { discordId: "111", name: "Ann", avatar: "111.png?128" },
+    },
+  ]);
+  assert.strictEqual(world.channel.sent.length, 0);
+});
+
+test("a member who isn't playing may chat", async (t) => {
+  const world = chatSetup(t);
+  await world.handle(world.say(asCy));
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.strictEqual(world.posted[0].username, "Cy");
+});
+
+test("a message of 2,000 characters is posted, once trimmed", async (t) => {
+  const world = chatSetup(t);
+  await world.handle(world.say({}, ` ${"x".repeat(2000)} `));
+  assert.strictEqual(world.posted[0].content.length, 2000);
+});
+
+for (const [what, payload] of [
+  ["no text", {}],
+  ["text that isn't a string", { text: 1 }],
+  ["blank text", { text: " \n " }],
+  ["text of 2,001 characters", { text: "x".repeat(2001) }],
+]) {
+  test(`a chat with ${what} is an invalid request`, async (t) => {
+    const world = chatSetup(t);
+    await assertNotPosted(
+      world,
+      world.request("chat", payload),
+      "Invalid request",
+    );
+  });
+}
+
+for (const [what, extra, reason, arrange] of [
+  [
+    "that's old",
+    { createdAt: { toMillis: () => NOW - MAX_AGE_MS - 1 } },
+    "Expired",
+  ],
+  ["without a game", { gameId: null }, "Invalid request"],
+  [
+    "under another's Discord id",
+    { discordId: "222" },
+    "Not your Discord account",
+  ],
+  ["for a game that isn't mirrored", { gameId: "other" }, "Game unavailable"],
+  [
+    "for a game in another server",
+    {},
+    "Game unavailable",
+    (w) =>
+      (w.store.gameChannel = async () => ({
+        channelId: THREAD,
+        guildId: "11",
+      })),
+  ],
+  [
+    "from one who has left the server",
+    {},
+    "Not in the server",
+    (w) => w.members.delete("111"),
+  ],
+]) {
+  test(`a chat ${what} is not posted`, async (t) => {
+    const world = chatSetup(t);
+    arrange?.(world);
+    await assertNotPosted(world, world.say(extra), reason);
+  });
+}
+
+test("a chat is unavailable with chat mirroring off", async (t) => {
+  const world = chatSetup(t, { chat: null });
+  await assertNotPosted(world, world.say(), "Chat unavailable");
+});
+
+test("a chat for a game whose thread holds its rematch is unavailable", async (t) => {
+  const world = chatSetup(t);
+  await resign.execute(h.interaction(world.channel, ann()));
+  await rematch.execute(h.interaction(world.channel, ann()));
+  await assertNotPosted(world, world.say(), "Game unavailable");
+});
+
+test("a sixth chat within 15 seconds is refused", async (t) => {
+  const world = chatSetup(t);
+  for (let i = 0; i < 6; i++) await world.handle(world.say());
+  assert.deepStrictEqual(outcomes(world), {
+    r1: "done",
+    r2: "done",
+    r3: "done",
+    r4: "done",
+    r5: "done",
+    r6: "Slow down",
+  });
+  assert.strictEqual(world.posted.length, 5);
+
+  // Another account is counted apart
+  await world.handle(world.say(asCy));
+  world.clock.time += 14_999;
+  await world.handle(world.say());
+  // The refusals don't start the 15 seconds over
+  world.clock.time += 1;
+  await world.handle(world.say());
+  assert.strictEqual(outcomes(world).r7, "done");
+  assert.strictEqual(outcomes(world).r8, "Slow down");
+  assert.strictEqual(outcomes(world).r9, "done");
+});
+
+test("a post that fails is reported, and chat unavailable", async (t) => {
+  const world = chatSetup(t);
+  const failure = new Error("Missing Permissions");
+  world.webhook.send = async () => {
+    throw failure;
+  };
+  await assertNotPosted(world, world.say(), "Chat unavailable");
+  assert.deepStrictEqual(world.errors, [failure]);
+});
+
+test("a chat is done only once posted", async (t) => {
+  const world = chatSetup(t);
+  let release;
+  world.webhook.send = () => new Promise((resolve) => (release = resolve));
+  const handled = world.handle(world.say());
+  for (let i = 0; !release && i < 100; i++) await tick();
+  assert.ok(release, "nothing was posted");
+  assert.deepStrictEqual(world.finished, []);
+  release({ id: "m1" });
+  await handled;
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
 });
