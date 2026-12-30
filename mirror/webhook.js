@@ -38,13 +38,18 @@ function forget(client, channel, webhook) {
   if (webhooks.get(channel.id) === webhook) webhooks.delete(channel.id);
 }
 
+// The text channel behind a channel or thread: a thread's parent, or itself.
+// Fetching a parent caches it, for the thread to find.
+async function textChannelOf(client, channel) {
+  if (!channel.isThread()) return channel;
+  return channel.parent ?? (await client.channels.fetch(channel.parentId));
+}
+
 // Post the text in the channel or thread, resolving with the message made
 async function postAs({ client, channel, member, text }) {
   const isThread = channel.isThread();
   // A webhook belongs to a text channel, and posts into its threads
-  const home = isThread
-    ? (channel.parent ?? (await client.channels.fetch(channel.parentId)))
-    : channel;
+  const home = await textChannelOf(client, channel);
   const options = {
     content: text,
     username: webhookUsername(member.displayName),
@@ -64,4 +69,4 @@ async function postAs({ client, channel, member, text }) {
   }
 }
 
-module.exports = { postAs };
+module.exports = { postAs, textChannelOf };

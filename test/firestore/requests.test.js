@@ -159,6 +159,7 @@ test("a chat requested is posted and mirrored", async (t) => {
   Object.assign(channel, {
     isThread: () => true,
     parent: home,
+    permissionsFor: () => ({ has: () => true }),
     messages: { fetch: async () => new Map() },
   });
   const posted = [];
@@ -185,6 +186,7 @@ test("a chat requested is posted and mirrored", async (t) => {
   const members = await client.guilds.fetch("g1");
   const ann = await members.members.fetch({ user: ANN });
   ann.displayAvatarURL = () => "ann.png";
+  ann.isCommunicationDisabled = () => false;
   Object.assign(client, {
     user: { id: "999" },
     on: EventEmitter.prototype.on,

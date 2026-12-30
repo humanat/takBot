@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
+const { PermissionFlagsBits, PermissionsBitField } = require("discord.js");
 const paths = require("../paths");
 const util = require("../util");
 const { gameEvents } = require("../events");
@@ -956,18 +957,31 @@ function chatSetup(t, { chat } = {}) {
       return { id: `m${posted.length}` };
     },
   };
+  // What every member may do in the thread and the home channel
+  const allowed = new PermissionsBitField([
+    PermissionFlagsBits.ViewChannel,
+    PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.SendMessagesInThreads,
+  ]);
+  // As discord.js does, a thread's permissions can't be told without its parent
   Object.assign(world.channel, {
     isThread: () => true,
     parentId: HOME,
     parent: world.home,
+    permissionsFor() {
+      return this.parent ? allowed : null;
+    },
   });
+  world.home.isThread = () => false;
+  world.home.permissionsFor = () => allowed;
   world.home.fetchWebhooks = async () => new Map([["1", webhook]]);
   world.client.user = { id: "999" };
   for (const member of world.members.values()) {
     member.displayAvatarURL = ({ size }) => `${member.id}.png?${size}`;
+    member.isCommunicationDisabled = () => false;
   }
   const say = (extra, text = "hello") => world.request("chat", { text }, extra);
-  return { ...world, webhook, posted, recorded, say };
+  return { ...world, webhook, posted, recorded, say, allowed };
 }
 
 const asCy = { uid: "u-cy", discordId: "333" };
@@ -1124,4 +1138,77 @@ test("a chat is done only once posted", async (t) => {
   release({ id: "m1" });
   await handled;
   assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+});
+
+// Make the game's channel the plain one it is, rather than a thread
+const asPlainChannel = (w) => {
+  w.channel.isThread = () => false;
+  w.channel.fetchWebhooks = w.home.fetchWebhooks;
+};
+
+for (const [what, arrange] of [
+  [
+    "a member who is timed out",
+    (w) => (w.members.get("111").isCommunicationDisabled = () => true),
+  ],
+  [
+    "a member who can't send in threads",
+    (w) => w.allowed.remove(PermissionFlagsBits.SendMessagesInThreads),
+  ],
+  [
+    "a member who can't send in the channel",
+    (w) => {
+      asPlainChannel(w);
+      w.allowed.remove(PermissionFlagsBits.SendMessages);
+    },
+  ],
+  [
+    "a member who can't view the channel",
+    (w) => w.allowed.remove(PermissionFlagsBits.ViewChannel),
+  ],
+  [
+    "a member whose permissions can't be told",
+    (w) => (w.channel.permissionsFor = () => null),
+  ],
+]) {
+  test(`a chat from ${what} is not posted`, async (t) => {
+    const world = chatSetup(t);
+    arrange(world);
+    await assertNotPosted(world, world.say(), "Not allowed to post");
+  });
+}
+
+test("each kind of channel needs only its own send permission", async (t) => {
+  const inThread = chatSetup(t);
+  inThread.allowed.remove(PermissionFlagsBits.SendMessages);
+  await inThread.handle(inThread.say());
+  assert.strictEqual(inThread.posted.length, 1);
+
+  const plain = chatSetup(t);
+  asPlainChannel(plain);
+  plain.allowed.remove(PermissionFlagsBits.SendMessagesInThreads);
+  await plain.handle(plain.say());
+  assert.strictEqual(plain.posted.length, 1);
+});
+
+test("a thread's uncached parent is fetched to tell permissions", async (t) => {
+  const world = chatSetup(t);
+  world.channel.parent = null;
+  const fetch = world.client.channels.fetch;
+  // As discord.js does, fetching the parent caches it for the thread
+  world.client.channels.fetch = async (id) => {
+    const found = await fetch(id);
+    if (id === HOME) world.channel.parent = found;
+    return found;
+  };
+  await world.handle(world.say());
+  assert.deepStrictEqual(world.finished, [{ id: "r1", status: "done" }]);
+  assert.strictEqual(world.posted.length, 1);
+});
+
+test("a chat in a thread whose parent can't be had is unavailable", async (t) => {
+  const world = chatSetup(t);
+  world.channel.parent = null;
+  world.channels.delete(HOME);
+  await assertNotPosted(world, world.say(), "Chat unavailable");
 });

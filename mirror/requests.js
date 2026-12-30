@@ -3,6 +3,7 @@
 // player's own browser, so nothing in it is trusted until checked here; who is
 // a player, whose turn it is and what is legal are the commands' to decide.
 const fs = require("fs");
+const { PermissionFlagsBits } = require("discord.js");
 const util = require("../util");
 const paths = require("../paths");
 const { gameEvents } = require("../events");
@@ -13,7 +14,7 @@ const draw = require("../commands/draw");
 const resign = require("../commands/resign");
 const rematch = require("../commands/rematch");
 const { parsePtn } = require("./ptn");
-const { postAs } = require("./webhook");
+const { postAs, textChannelOf } = require("./webhook");
 
 const MAX_AGE_MS = 5 * 60e3;
 const FAILED = "Something went wrong.";
@@ -36,6 +37,7 @@ const MAX_PLY_LENGTH = 500;
 const MAX_TEXT_LENGTH = 2000;
 const SLOW_DOWN = "Slow down";
 const NO_CHAT = "Chat unavailable";
+const NOT_ALLOWED = "Not allowed to post";
 
 // Of a newGame payload, what is passed on to startGame
 const GAME_PARAMS = [
@@ -113,6 +115,17 @@ function isValid({ type, gameId, payload }) {
     return false;
   }
   return PAYLOADS[type](payload);
+}
+
+// Whether the member could post in the channel or thread themselves. A webhook
+// isn't held to their permissions, so a chat must be.
+function mayPost(channel, member) {
+  if (member.isCommunicationDisabled()) return false;
+  const send = channel.isThread()
+    ? PermissionFlagsBits.SendMessagesInThreads
+    : PermissionFlagsBits.SendMessages;
+  const permissions = channel.permissionsFor(member);
+  return !!permissions?.has([PermissionFlagsBits.ViewChannel, send]);
 }
 
 // Runs the jobs given under one key one at a time, in the order given
@@ -383,13 +396,20 @@ function createHandler({
       opponent = await fetchMember(payload.opponentId);
       if (!opponent) return reject("Opponent not in the server");
     }
+    // A thread's permissions are worked out from its parent's
+    if (type === "chat" && !(await fetched(textChannelOf(client, channel)))) {
+      return reject(NO_CHAT);
+    }
 
     // Nothing may be awaited from here until the action has begun, so that
     // no command in the channel can come between these checks and it
     if (type !== "newGame" && !isCurrent(channelId, gameId)) {
       return reject("Game unavailable");
     }
-    if (type === "chat") return say(request, channel, member, finish);
+    if (type === "chat") {
+      if (!mayPost(channel, member)) return reject(NOT_ALLOWED);
+      return say(request, channel, member, finish);
+    }
     if (AT_PLY.includes(type)) {
       const ptn = fs.readFileSync(paths.ptnFile(gameId), "utf8");
       if (parsePtn(ptn).plies.length !== payload.plyIndex) {

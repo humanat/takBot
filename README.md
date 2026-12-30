@@ -46,6 +46,7 @@ When takBot starts, it catches up on what was said while it was down, up to 1,00
 
 - edits and deletions made while it was down;
 - the history of a channel that isn't a thread and has had nothing mirrored yet, as the older per-game channels held many games in a row. Those are mirrored from then on only.
+- a message sent from PTN Ninja whose mirror write was cut off by a restart or stop. Its request can end `Interrupted` or `Chat unavailable` though the message was posted.
 
 Blind games are mirrored only once they end. Games started with the scratch board off are mirrored as they're played, with the scratch board and analysis off in PTN Ninja until they end.
 
@@ -59,8 +60,9 @@ PTN Ninja never changes a game itself. When a player who has connected Discord m
 
 Each Discord account can have at most five requests being handled at once. It can start one new game every 30 seconds, and send five chat messages every 15 seconds.
 
-A `chat` request posts its message, of up to 2,000 characters, in the game's thread or channel under the sender's name and avatar in the server. Anyone in the server may send one, and it pings nobody. It goes through a webhook of takBot's named `PTN Ninja`, so takBot needs the Manage Webhooks permission in the server's `homeChannelId` channel and in the channels of older games. Besides the reasons other requests can be rejected for, it can be rejected as:
+A `chat` request posts its message, of up to 2,000 characters, in the game's thread or channel under the sender's name and avatar in the server. A member of the server may send one if they could post there themselves, and it pings nobody. It goes through a webhook of takBot's named `PTN Ninja`, so takBot needs the Manage Webhooks permission in the server's `homeChannelId` channel and in the channels of older games. Besides the reasons other requests can be rejected for, it can be rejected as:
 
+- `Not allowed to post`: the sender is timed out, or can't view the channel or send messages there;
 - `Slow down`: the account has sent five messages in the last 15 seconds;
 - `Chat unavailable`: takBot couldn't post in the channel, or `chat` is `false`.
 
