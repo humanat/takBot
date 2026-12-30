@@ -222,13 +222,17 @@ module.exports = {
   },
 
   // A remote action has no Discord message of its own to say who took it, so
-  // its post says so, and pings only whoever's turn it becomes (nobody when
-  // there is no next player). Other posts are left as they are.
+  // its post says so, and pings only whoever's turn it becomes: nobody when
+  // there is no next player, or when it's the turn of whoever acted (an undo,
+  // or a game against oneself). Other posts are left as they are.
   remotePost(msg, text, nextPlayerId, did) {
     if (!msg.isRemote) return { content: text };
     return {
       content: `<@${msg.author.id}> ${did} ${text}`,
-      allowedMentions: { users: nextPlayerId ? [nextPlayerId] : [] },
+      allowedMentions: {
+        users:
+          nextPlayerId && nextPlayerId !== msg.author.id ? [nextPlayerId] : [],
+      },
     };
   },
 
