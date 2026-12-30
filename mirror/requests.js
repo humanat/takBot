@@ -16,6 +16,16 @@ const { parsePtn } = require("./ptn");
 
 const MAX_AGE_MS = 5 * 60e3;
 const FAILED = "Something went wrong.";
+// Of one Discord account
+const MAX_IN_FLIGHT = 5;
+const NEW_GAME_GAP_MS = 30e3;
+const TOO_MANY = "Too many requests at once. Try again in a moment.";
+const TOO_FAST = "You're starting games too quickly. Try again in a moment.";
+// Of all of them: how many are being claimed, checked or carried out at once
+const MAX_AT_ONCE = 8;
+// Discord's answers that something isn't there or isn't takBot's to see:
+// unknown channel, unknown member, unknown user, missing access
+const NOT_THERE = [10003, 10007, 10013, 50001];
 // Its comments go into the PTN and the mirrored game, which a browser could
 // otherwise grow without bound
 const MAX_PLY_LENGTH = 500;
@@ -108,7 +118,79 @@ function createLines() {
   };
 }
 
-const fetched = (promise) => promise.catch(() => null);
+// A limit on how much is under way at once. Each place is given up by calling
+// the function it came with, and passed on in the order asked for.
+function createPlaces(count) {
+  let free = count;
+  let isStopped = false;
+  // Claimed requests arrived before those not yet claimed, so they go first
+  const claimed = [];
+  const unclaimed = [];
+
+  function place() {
+    let isGivenUp = false;
+    return () => {
+      if (isGivenUp) return;
+      isGivenUp = true;
+      const next = claimed.shift() || unclaimed.shift();
+      if (next) next(place());
+      else free++;
+    };
+  }
+
+  function take(queue) {
+    if (!free) return new Promise((resolve) => queue.push(resolve));
+    free--;
+    return Promise.resolve(place());
+  }
+
+  return {
+    // null once stopped, as nothing more is to be claimed
+    toClaim: async () => (isStopped ? null : take(unclaimed)),
+    toCarryOut: () => take(claimed),
+    stop() {
+      isStopped = true;
+      unclaimed.splice(0).forEach((resolve) => resolve(null));
+    },
+  };
+}
+
+// What each Discord account has under way, so that none can crowd out the rest.
+// The ids must be known to be the caller's.
+function createLimits(now) {
+  const inFlight = new Map();
+  const starting = new Set();
+  // When each account's last new game was started
+  const started = new Map();
+
+  return {
+    // Why the request is refused, or else what to call once it's finished
+    admit({ type, discordId }) {
+      for (const [id, at] of started) {
+        if (now() - at >= NEW_GAME_GAP_MS) started.delete(id);
+      }
+      const isNewGame = type === "newGame";
+      if (isNewGame && (starting.has(discordId) || started.has(discordId))) {
+        return { refusal: TOO_FAST };
+      }
+      const count = inFlight.get(discordId) || 0;
+      if (count >= MAX_IN_FLIGHT) return { refusal: TOO_MANY };
+
+      inFlight.set(discordId, count + 1);
+      if (isNewGame) starting.add(discordId);
+      return {
+        release(status) {
+          const left = inFlight.get(discordId) - 1;
+          if (left) inFlight.set(discordId, left);
+          else inFlight.delete(discordId);
+          if (!isNewGame) return;
+          starting.delete(discordId);
+          if (status === "done") started.set(discordId, now());
+        },
+      };
+    },
+  };
+}
 
 function createHandler({
   store,
@@ -118,6 +200,8 @@ function createHandler({
   now = Date.now,
 }) {
   const inTurn = createLines();
+  const places = createPlaces(MAX_AT_ONCE);
+  const limits = createLimits(now);
 
   function report(err) {
     try {
@@ -126,6 +210,17 @@ function createHandler({
       console.error(failure);
     }
   }
+
+  // null if it can't be had. An error that isn't Discord saying there's no such
+  // thing is for the operator to see.
+  const fetched = (promise) =>
+    promise.catch((err) => {
+      if (!NOT_THERE.includes(err?.code)) report(err);
+      return null;
+    });
+
+  const isExpired = ({ createdAt }) =>
+    !(now() - createdAt?.toMillis() <= MAX_AGE_MS);
 
   // The thread the request's game is in, or for a new game the home channel
   // it is started from. null if there's none takBot can act in.
@@ -192,14 +287,18 @@ function createHandler({
     }
   }
 
-  // Everything after the claim. finish only takes effect the first time.
-  async function carryOut(request, finish) {
-    const { type, uid, discordId, gameId, payload, createdAt } = request;
-    const reject = (reason) => finish("rejected", { reason });
+  // The checks made as soon as it's claimed, without waiting for its turn:
+  // where to carry it out, or null if it has been refused. finish calls
+  // whenFinished, which takes it off its account's count.
+  async function admit(request, finish, whenFinished) {
+    const { uid, discordId, tooLarge } = request;
+    const reject = (reason) => {
+      finish("rejected", { reason });
+      return null;
+    };
 
-    if (!(now() - createdAt?.toMillis() <= MAX_AGE_MS)) {
-      return reject("Expired");
-    }
+    if (tooLarge) return reject("Invalid request");
+    if (isExpired(request)) return reject("Expired");
     if (!isValid(request)) return reject("Invalid request");
     if (
       !isId(discordId) ||
@@ -208,51 +307,62 @@ function createHandler({
     ) {
       return reject("Not your Discord account");
     }
-    const place = await findPlace(request);
-    if (!place) return reject("Game unavailable");
-    const { guildId, channelId, channel } = place;
-
-    return inTurn(`channel ${channelId}`, async () => {
-      const guild = await fetched(client.guilds.fetch(guildId));
-      const fetchMember = async (id) =>
-        guild &&
-        // Forced: without the members intent, nothing clears the cache of
-        // those who have left
-        (await fetched(guild.members.fetch({ user: id, force: true })));
-      const member = await fetchMember(discordId);
-      if (!member) return reject("Not in the server");
-      let opponent;
-      if (type === "newGame") {
-        opponent = await fetchMember(payload.opponentId);
-        if (!opponent) return reject("Opponent not in the server");
-      }
-
-      // Nothing may be awaited from here until the action has begun, so that
-      // no command in the channel can come between these checks and it
-      if (type !== "newGame" && !isCurrent(channelId, gameId)) {
-        return reject("Game unavailable");
-      }
-      if (AT_PLY.includes(type)) {
-        const ptn = fs.readFileSync(paths.ptnFile(gameId), "utf8");
-        if (parsePtn(ptn).plies.length !== payload.plyIndex) {
-          return reject("Out of sync");
-        }
-      }
-      const msg = createRemoteMessage({ channel, member });
-      return act(request, msg, opponent, finish);
-    });
+    const { refusal, release } = limits.admit(request);
+    if (refusal) return reject(refusal);
+    whenFinished(release);
+    return (await findPlace(request)) || reject("Game unavailable");
   }
 
-  // Resolves once the request is finished, or found to be another's to carry
-  // out. Never rejects.
-  return async function handle(request) {
+  // Run when the channel is free for it
+  async function carryOut(request, { guildId, channelId, channel }, finish) {
+    const { type, discordId, gameId, payload } = request;
+    const reject = (reason) => finish("rejected", { reason });
+    // It may have waited a long while
+    if (isExpired(request)) return reject("Expired");
+
+    const guild = await fetched(client.guilds.fetch(guildId));
+    const fetchMember = async (id) =>
+      guild &&
+      // Forced: without the members intent, nothing clears the cache of
+      // those who have left
+      (await fetched(guild.members.fetch({ user: id, force: true })));
+    const member = await fetchMember(discordId);
+    if (!member) return reject("Not in the server");
+    let opponent;
+    if (type === "newGame") {
+      opponent = await fetchMember(payload.opponentId);
+      if (!opponent) return reject("Opponent not in the server");
+    }
+
+    // Nothing may be awaited from here until the action has begun, so that
+    // no command in the channel can come between these checks and it
+    if (type !== "newGame" && !isCurrent(channelId, gameId)) {
+      return reject("Game unavailable");
+    }
+    if (AT_PLY.includes(type)) {
+      const ptn = fs.readFileSync(paths.ptnFile(gameId), "utf8");
+      if (parsePtn(ptn).plies.length !== payload.plyIndex) {
+        return reject("Out of sync");
+      }
+    }
+    const msg = createRemoteMessage({ channel, member });
+    return act(request, msg, opponent, finish);
+  }
+
+  // Resolves once the request is finished, found to be another's to carry out,
+  // or left pending because the handler has stopped. Never rejects.
+  async function handle(request) {
+    const giveUp = await places.toClaim();
+    if (!giveUp) return;
     try {
-      if (!(await store.claimRequest(request.id))) return;
+      if (!(await store.claimRequest(request.id))) return giveUp();
     } catch (err) {
+      giveUp();
       return report(err);
     }
 
     let isFinished = false;
+    let release;
     let settle;
     const finished = new Promise((resolve) => {
       settle = resolve;
@@ -260,21 +370,46 @@ function createHandler({
     function finish(status, outcome) {
       if (isFinished) return;
       isFinished = true;
+      release?.(status);
       settle(
         store.finishRequest(request.id, { status, ...outcome }).catch(report),
       );
     }
+    function fail(err) {
+      report(err);
+      finish("rejected", { reason: FAILED });
+    }
+
+    const admission = admit(request, finish, (done) => {
+      release = done;
+    }).catch((err) => {
+      fail(err);
+      return null;
+    });
+    // A refused request keeps its place until the refusal is written
+    admission.then((place) => (place ? giveUp() : finished.then(giveUp)));
 
     // Taken up here, in the order claimed, as the channel isn't known yet and
     // the checks that find it may not end in that order
     const line =
       request.type === "newGame" ? "newGame" : `game ${request.gameId}`;
-    inTurn(line, () => carryOut(request, finish)).catch((err) => {
-      report(err);
-      finish("rejected", { reason: FAILED });
-    });
+    inTurn(line, async () => {
+      const place = await admission;
+      if (!place) return;
+      return inTurn(`channel ${place.channelId}`, async () => {
+        // Asked for only now, so that no place is held while waiting for a
+        // channel. It's given up once the answer is written, however long the
+        // action takes; every way out of carrying it out answers it.
+        finished.then(await places.toCarryOut());
+        await carryOut(request, place, finish);
+      });
+    }).catch(fail);
     return finished;
-  };
+  }
+
+  // Those claimed are still carried out
+  handle.stop = places.stop;
+  return handle;
 }
 
 module.exports = { createHandler, MAX_AGE_MS };

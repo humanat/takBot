@@ -242,9 +242,10 @@ function listen({
   tidy();
 
   return {
-    // Requests already being handled are finished
+    // Requests already claimed are finished; the rest stay pending
     stop() {
       isStopped = true;
+      handle.stop();
       clearTimeout(relistenTimer);
       clearTimeout(tidyTimer);
       stopWatching?.();
@@ -257,8 +258,9 @@ function listen({
   };
 }
 
-// Start mirroring, and listening for requests unless they're off. null, with nothing started, when there's no config or it
-// can't be used. log, onError and setTimeout are for tests.
+// Start mirroring, and listening for requests unless they're off. null, with
+// nothing started, when there's no config or it can't be used. log, onError and
+// setTimeout are for tests.
 function start(
   client,
   {

@@ -19,6 +19,14 @@ const THREAD = "900";
 
 const ann = () => h.fakeMember("111", "Ann");
 
+const discordError = (code) =>
+  Object.assign(new Error(`Discord ${code}`), { code });
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+const TOO_FAST = "You're starting games too quickly. Try again in a moment.";
+const TOO_MANY = "Too many requests at once. Try again in a moment.";
+
 // A world with a game in a thread, a home channel, and Ann and Bob linked
 function setup(t, { seed, config } = {}) {
   const root = h.useTempRoot(t);
@@ -43,7 +51,7 @@ function setup(t, { seed, config } = {}) {
   members.get("999").user.bot = true;
   members.get("888").user.bot = true;
   const fetchFrom = (map) => async (id) => {
-    if (!map.has(id)) throw new Error("Unknown");
+    if (!map.has(id)) throw discordError(10007);
     return map.get(id);
   };
   // As discord.js does, a fetch that isn't forced is answered from the cache,
@@ -85,6 +93,7 @@ function setup(t, { seed, config } = {}) {
   };
 
   const errors = [];
+  const clock = { time: NOW };
   const handle = createHandler({
     store,
     config: config || {
@@ -92,7 +101,7 @@ function setup(t, { seed, config } = {}) {
     },
     client,
     onError: (err) => errors.push(err),
-    now: () => NOW,
+    now: () => clock.time,
   });
 
   let count = 0;
@@ -123,6 +132,7 @@ function setup(t, { seed, config } = {}) {
     handle,
     request,
     asBob,
+    clock,
   };
 }
 
@@ -650,5 +660,240 @@ for (const [how, seed, before, type, payload] of [
     assert.strictEqual(world.finished[1].status, "done");
     const timer = path.join(paths.channelDir(THREAD), "timers", "delete.json");
     assert.strictEqual(fs.existsSync(timer), false);
+  });
+}
+
+const outcomes = (world) =>
+  Object.fromEntries(
+    world.finished.map(({ id, status, reason }) => [id, reason || status]),
+  );
+
+const newGame = (world, extra) =>
+  world.request("newGame", { opponentId: "222" }, extra);
+
+test("a second new game while one is being started is refused", async (t) => {
+  const world = setup(t);
+  await Promise.all([
+    world.handle(newGame(world)),
+    world.handle(newGame(world)),
+    world.handle(newGame(world, { uid: "u-cy", discordId: "333" })),
+  ]);
+  assert.deepStrictEqual(outcomes(world), {
+    r1: "done",
+    r2: TOO_FAST,
+    r3: "done",
+  });
+  assert.strictEqual(world.home.createdThreads.length, 2);
+});
+
+test("a new game can be started again 30 seconds after the last", async (t) => {
+  const world = setup(t);
+  await world.handle(newGame(world));
+  world.clock.time += 29_999;
+  await world.handle(newGame(world));
+  await world.handle(newGame(world, { uid: "u-cy", discordId: "333" }));
+  // The refusal doesn't start the 30 seconds over
+  world.clock.time += 1;
+  await world.handle(newGame(world));
+  assert.deepStrictEqual(outcomes(world), {
+    r1: "done",
+    r2: TOO_FAST,
+    r3: "done",
+    r4: "done",
+  });
+});
+
+test("a new game that's refused doesn't count against the limit", async (t) => {
+  const world = setup(t);
+  await world.handle(world.request("newGame", { opponentId: "444" }));
+  await world.handle(newGame(world, { uid: "u-bob" }));
+  await world.handle(newGame(world));
+  assert.deepStrictEqual(outcomes(world), {
+    r1: "Opponent not in the server",
+    r2: "Not your Discord account",
+    r3: "done",
+  });
+});
+
+test("an account may have five requests in flight", async (t) => {
+  const world = setup(t);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const { gameChannel } = world.store;
+  world.store.gameChannel = async (id) => {
+    await held;
+    return gameChannel(id);
+  };
+  const draws = (extra) => world.request("draw", { plyIndex: 0 }, extra);
+  const first = [1, 2, 3, 4, 5, 6, 7].map(() => world.handle(draws()));
+  const other = world.handle(draws(world.asBob));
+  await tick();
+  await tick();
+  assert.deepStrictEqual(outcomes(world), { r6: TOO_MANY, r7: TOO_MANY });
+  release();
+  await Promise.all([...first, other]);
+  assert.strictEqual(Object.keys(outcomes(world)).length, 8);
+  assert.notStrictEqual(outcomes(world).r8, TOO_MANY);
+
+  // Those finished no longer count
+  await world.handle(draws());
+  assert.notStrictEqual(outcomes(world).r9, TOO_MANY);
+});
+
+test("a burst is claimed eight at a time, in arrival order", async (t) => {
+  const world = setup(t);
+  const claims = [];
+  const answers = [];
+  world.store.claimRequest = (id) => {
+    claims.push(id);
+    return new Promise((resolve) => answers.push(resolve));
+  };
+  let isDone = false;
+  const all = Promise.all(
+    Array.from({ length: 30 }, () =>
+      world.handle(world.request("draw", { plyIndex: 0 })),
+    ),
+  ).then(() => (isDone = true));
+  let most = 0;
+  while (!isDone) {
+    await tick();
+    most = Math.max(most, answers.length);
+    answers.shift()?.(false);
+  }
+  await all;
+  assert.strictEqual(most, 8);
+  assert.deepStrictEqual(
+    claims,
+    Array.from({ length: 30 }, (_, i) => `r${i + 1}`),
+  );
+});
+
+test("a burst of moves in a thread is carried out in order", async (t) => {
+  const world = setup(t);
+  // Each of the store's calls takes a while, and they're counted
+  let open = 0;
+  let most = 0;
+  for (const name of Object.keys(world.store)) {
+    const call = world.store[name];
+    world.store[name] = async (...args) => {
+      most = Math.max(most, ++open);
+      await tick();
+      open--;
+      return call(...args);
+    };
+  }
+  const moves = ["a1", "e5", "a2", "e4", "a3", "e3", "b1", "d5", "b2", "d4"];
+  await Promise.all(
+    moves.map((ply, plyIndex) =>
+      world.handle(
+        world.request(
+          "move",
+          { ply, plyIndex },
+          plyIndex % 2 ? world.asBob : {},
+        ),
+      ),
+    ),
+  );
+  assert.deepStrictEqual(
+    world.finished.map(({ status }) => status),
+    moves.map(() => "done"),
+  );
+  assert.strictEqual(plies(world.game.gameId).length, moves.length);
+  assert.strictEqual(most, 8);
+});
+
+test("requests waiting for a slow thread hold up no other channel", async (t) => {
+  const world = setup(t);
+  const send = world.channel.send;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  world.channel.send = async (content) => {
+    await held;
+    return send(content);
+  };
+  // Ten wait behind the first one's post
+  await world.handle(world.request("move", movePayload));
+  const waiting = [];
+  for (let i = 0; i < 5; i++) {
+    waiting.push(world.handle(world.request("draw", { plyIndex: 0 })));
+    waiting.push(
+      world.handle(world.request("draw", { plyIndex: 0 }, world.asBob)),
+    );
+  }
+  await world.handle(newGame(world, { uid: "u-cy", discordId: "333" }));
+  assert.strictEqual(outcomes(world).r12, "done");
+  assert.strictEqual(world.finished.length, 2);
+  release();
+  await Promise.all(waiting);
+  assert.strictEqual(world.finished.length, 12);
+});
+
+test("stopping leaves those not yet claimed pending", async (t) => {
+  const world = setup(t);
+  const claims = [];
+  const answers = [];
+  world.store.claimRequest = (id) => {
+    claims.push(id);
+    return new Promise((resolve) => answers.push(resolve));
+  };
+  const all = Array.from({ length: 12 }, () =>
+    world.handle(world.request("draw", { plyIndex: 0 })),
+  );
+  await tick();
+  world.handle.stop();
+  await Promise.all(all.slice(8));
+  answers.forEach((answer) => answer(false));
+  await Promise.all(all);
+  await world.handle(world.request("draw", { plyIndex: 0 }));
+  assert.strictEqual(claims.length, 8);
+  assert.deepStrictEqual(world.finished, []);
+});
+
+test("a request too large to be handed over is invalid", async (t) => {
+  const world = setup(t);
+  await assertRejected(world, { id: "r1", tooLarge: true }, "Invalid request");
+});
+
+for (const code of [10003, 10007, 10013, 50001]) {
+  test(`Discord's ${code} isn't reported`, async (t) => {
+    const world = setup(t);
+    world.client.channels.fetch = async () => {
+      throw discordError(code);
+    };
+    await assertRejected(
+      world,
+      world.request("move", movePayload),
+      "Game unavailable",
+    );
+    assert.deepStrictEqual(world.errors, []);
+  });
+}
+
+for (const [what, reason, arrange] of [
+  [
+    "a channel",
+    "Game unavailable",
+    (w, fail) => (w.client.channels.fetch = fail),
+  ],
+  [
+    "a server",
+    "Not in the server",
+    (w, fail) => (w.client.guilds.fetch = fail),
+  ],
+  [
+    "a member",
+    "Not in the server",
+    async (w, fail) =>
+      ((await w.client.guilds.fetch(GUILD)).members.fetch = fail),
+  ],
+]) {
+  test(`a failure to fetch ${what} is reported`, async (t) => {
+    const world = setup(t);
+    const failure = discordError(500);
+    await arrange(world, async () => {
+      throw failure;
+    });
+    await assertRejected(world, world.request("move", movePayload), reason);
+    assert.deepStrictEqual(world.errors, [failure]);
   });
 }

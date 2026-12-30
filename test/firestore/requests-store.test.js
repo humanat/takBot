@@ -76,6 +76,30 @@ test("watchRequests delivers each pending request once", async (t) => {
   assert.strictEqual(received.length, 2);
 });
 
+test("watchRequests hands over no oversized request whole", async (t) => {
+  // {"ply":""} is ten characters of the 4000
+  await addRequest("size-payload", { payload: { ply: "x".repeat(3991) } });
+  await addRequest("size-game", { gameId: "g".repeat(65) });
+  await addRequest("size-limit", {
+    payload: { ply: "x".repeat(3990) },
+    gameId: "g".repeat(64),
+  });
+  const received = new Map();
+  const stop = openTestStore().watchRequests(
+    (data) => received.set(data.id, data),
+    assert.ifError,
+  );
+  t.after(stop);
+  const ids = ["size-payload", "size-game", "size-limit"];
+  await until(() => ids.every((id) => received.has(id)));
+
+  for (const id of ["size-payload", "size-game"]) {
+    assert.deepStrictEqual(received.get(id), { id, tooLarge: true });
+  }
+  assert.strictEqual(received.get("size-limit").payload.ply.length, 3990);
+  for (const id of ids) await request(id).delete();
+});
+
 test("claimRequest takes a pending request once", async () => {
   const store = openTestStore();
   await addRequest("claimed");

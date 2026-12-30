@@ -48,6 +48,8 @@ To import the games already recorded, run `npm run import-history -- --dry-run` 
 
 PTN Ninja never changes a game itself. When a player who has connected Discord moves, undoes, draws, resigns, rematches or starts a game there, it writes a request, and takBot carries it out as that player would in the thread, then marks it `done` or `rejected` with a reason. Finished requests are deleted after three days.
 
+Each Discord account can have at most five requests being handled at once. It can start one new game every 30 seconds.
+
 A request can sit unanswered because:
 
 - takBot isn't running;

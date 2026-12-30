@@ -51,6 +51,20 @@ const CHANNEL_CONFIG = [
   "scratchboard",
 ];
 
+// What a request may hold, beyond what PTN Ninja ever writes
+const MAX_PAYLOAD_LENGTH = 4000;
+const MAX_GAME_ID_LENGTH = 64;
+
+// The request to hand on. Of an oversized one, only that it was.
+function readRequest(doc) {
+  const data = doc.data();
+  const isTooLarge =
+    (typeof data.gameId === "string" &&
+      data.gameId.length > MAX_GAME_ID_LENGTH) ||
+    JSON.stringify(data.payload)?.length > MAX_PAYLOAD_LENGTH;
+  return isTooLarge ? { id: doc.id, tooLarge: true } : { ...data, id: doc.id };
+}
+
 // The game to write over the stored one, keeping what its files no longer say
 function keepStored(game, stored) {
   const config = { ...game.config };
@@ -172,7 +186,7 @@ function openStore(config) {
             // A finished request put back to pending is added to the query too
             if (doc.get("handledAt") !== undefined) continue;
             delivered.add(doc.id);
-            onRequest({ ...doc.data(), id: doc.id });
+            onRequest(readRequest(doc));
           }
         }, onError);
     },

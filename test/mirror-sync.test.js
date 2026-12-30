@@ -929,3 +929,24 @@ test("idle waits for a request being handled", async (t) => {
     { id: "r1", status: "rejected", reason: "Expired" },
   ]);
 });
+
+test("stopping leaves no request waiting to be claimed", async (t) => {
+  h.useTempRoot(t);
+  const claims = [];
+  const answers = [];
+  const { mirror, watches } = startListening(t, {
+    claimRequest: (id) => {
+      claims.push(id);
+      return new Promise((resolve) => answers.push(resolve));
+    },
+  });
+  await mirror.idle();
+  for (let i = 0; i < 12; i++) {
+    watches[0].onRequest({ id: `r${i}`, type: "move" });
+  }
+  await settle();
+  mirror.stop();
+  answers.forEach((answer) => answer(false));
+  await mirror.idle();
+  assert.strictEqual(claims.length, 8);
+});
