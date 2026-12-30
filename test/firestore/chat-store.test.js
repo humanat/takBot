@@ -177,3 +177,14 @@ test("channelGames lists the channel's games, oldest first", async () => {
   ]);
   assert.deepStrictEqual(await store.channelGames("907"), []);
 });
+
+test("createChat leaves a stored message as it is", async () => {
+  const store = openTestStore();
+  assert.strictEqual(await store.createChat("created", message()), true);
+  const again = message({ text: "other", plyIndex: null });
+  assert.strictEqual(await store.createChat("created", again), false);
+
+  const data = await stored("created");
+  assert.strictEqual(data.text, "hello");
+  assert.strictEqual(data.plyIndex, 2);
+});

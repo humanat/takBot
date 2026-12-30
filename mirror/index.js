@@ -9,7 +9,7 @@ const { setImmediate: nextTurn } = require("timers/promises");
 const { Events } = require("discord.js");
 const { gameEvents } = require("../events");
 const paths = require("../paths");
-const { getGameData, setLiveLink } = require("../util");
+const { getGameData, isGameOngoing, setLiveLink } = require("../util");
 const { buildGame, isHiddenWhileOngoing } = require("./build");
 const { createChat } = require("./chat");
 const { loadConfig } = require("./config");
@@ -264,10 +264,14 @@ function start(
   });
 
   // Marks the games before the channel's current one, which is read now: the
-  // change that asked for this may have named an earlier one
+  // change that asked for this may have named an earlier one. Not while that
+  // one is hidden, as there'd be nothing to go on to; its end asks again.
   async function markNext(channelId) {
-    const gameId = getGameData({ channelId })?.gameId;
-    if (gameId) await store.setNextGame(channelId, gameId);
+    const gameData = getGameData({ channelId });
+    if (!gameData?.gameId) return;
+    const isOngoing = isGameOngoing({ channelId });
+    if (isOngoing && isHiddenWhileOngoing(gameData)) return;
+    await store.setNextGame(channelId, gameData.gameId);
   }
 
   function onMovedOn(channelId) {
@@ -286,7 +290,9 @@ function start(
 
   function changed(change) {
     push(change);
-    if (["start", "rematch"].includes(change.kind)) onMovedOn(change.channelId);
+    if (["start", "rematch", "end"].includes(change.kind)) {
+      onMovedOn(change.channelId);
+    }
   }
 
   // A game that was cancelled, deleted or rematched may have lost its last job

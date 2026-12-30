@@ -15,6 +15,8 @@ const CHAT_TYPES = [0, 19];
 const MAX_TEXT_LENGTH = 4000;
 const MAX_WAITING = 500;
 const DROP_REPORT_MS = 60e3;
+// The game couldn't be looked up, as against there being none to mirror
+const FAILED = Symbol("failed");
 // Of one channel, at one start
 const MAX_CAUGHT_UP = 1000;
 const PAGE_SIZE = 100;
@@ -93,11 +95,12 @@ function createChat({
   let isStopped = false;
   let lastDropReport = -Infinity;
   // The messages still to be written, by id, so that an edit can change one
-  // that isn't stored yet: promises of documents
+  // that isn't stored yet: { document: a promise of it, isCaughtUp }
   const unwritten = new Map();
-  // The channels yet to be caught up. What's said there live leaves lastId as
-  // it is, so that nothing missed before it is skipped, now or at a later start.
-  const behind = new Set();
+  // The channels yet to be caught up, each with the newest id stored from what
+  // was said there since. lastId is left as it is until then, so that nothing
+  // missed before is skipped, now or at a later start.
+  const behind = new Map();
   // While catching up, the messages the gateway has told of, which what was
   // fetched must not write again or bring back
   let heard = null;
@@ -125,45 +128,81 @@ function createChat({
     onError: report,
   });
 
-  // The game the channel's chat belongs to now, or null
-  async function gameOf(channelId) {
-    // Looked for first, so that Discord is only asked about game channels
-    if (!util.getGameData({ channelId })?.gameId) return null;
-    const discord = await resolveDiscord(client, channelId, report);
-    if (!discord || !Object.hasOwn(config.guilds, discord.guildId)) return null;
-
-    const gameData = util.getGameData({ channelId });
-    const gameId = gameData?.gameId;
-    if (!gameId) return null;
-    if (util.isGameOngoing({ channelId }) && isHiddenWhileOngoing(gameData)) {
-      return null;
+  // The game the channel's chat belongs to now, null when there's none to
+  // mirror, or FAILED, once reported, when that couldn't be found out
+  async function findGame(channelId) {
+    let hasFailed = false;
+    function fail(err) {
+      hasFailed = true;
+      report(err);
     }
+
     try {
+      // Looked for first, so that Discord is only asked about game channels
+      if (!util.getGameData({ channelId })?.gameId) return null;
+      const discord = await resolveDiscord(client, channelId, fail);
+      if (!discord) return hasFailed ? FAILED : null;
+      if (!Object.hasOwn(config.guilds, discord.guildId)) return null;
+
+      const gameData = util.getGameData({ channelId });
+      const gameId = gameData?.gameId;
+      if (!gameId) return null;
+      if (util.isGameOngoing({ channelId }) && isHiddenWhileOngoing(gameData)) {
+        return null;
+      }
       const ptn = fs.readFileSync(paths.ptnFile(gameId), "utf8");
       return { gameId, plyIndex: parsePtn(ptn).plies.length };
     } catch (err) {
-      if (err.code !== "ENOENT") report(err);
-      return null;
+      if (err.code === "ENOENT") return null;
+      report(err);
+      return FAILED;
     }
   }
 
-  function write(id, document, { isCaughtUp = false } = {}) {
-    unwritten.set(id, document);
+  // The game the channel's chat belongs to now, or null
+  async function gameOf(channelId) {
+    const game = await findGame(channelId);
+    return game === FAILED ? null : game;
+  }
+
+  // What was said live is stored, so lastId can reach it, unless there may be
+  // something missed before it
+  function noteLive(channelId, id) {
+    if (behind.has(channelId)) {
+      const newest = behind.get(channelId);
+      if (newest === null || BigInt(id) > BigInt(newest)) {
+        behind.set(channelId, id);
+      }
+      return;
+    }
+    try {
+      raiseLastId(channelId, id);
+    } catch (err) {
+      // The message is stored, so there's nothing to retry
+      report(err);
+    }
+  }
+
+  // A caught-up message is only ever created, as one stored already was
+  // mirrored with more known of it; an edit heard since is still applied
+  function write(id, document, { isCaughtUp = false, isEdited = false } = {}) {
+    const entry = { document, isCaughtUp };
+    unwritten.set(id, entry);
     queue.push(id, async () => {
       const message = await document;
       if (message) {
-        await store.writeChat(id, message);
-        const { channelId, via } = message;
-        if (via === "discord" && (isCaughtUp || !behind.has(channelId))) {
-          try {
-            raiseLastId(message.channelId, id);
-          } catch (err) {
-            // The message is stored, so there's nothing to retry
-            report(err);
+        if (isCaughtUp) {
+          const isNew = await store.createChat(id, message);
+          if (!isNew && isEdited) {
+            const { text, editedAt } = message;
+            await store.editChat(id, { text, editedAt });
           }
+        } else {
+          await store.writeChat(id, message);
+          if (message.via === "discord") noteLive(message.channelId, id);
         }
       }
-      if (unwritten.get(id) === document) unwritten.delete(id);
+      if (unwritten.get(id) === entry) unwritten.delete(id);
     });
   }
 
@@ -214,13 +253,15 @@ function createChat({
     if (!isElsewhere(msg)) remove(msg.id);
   }
 
-  // Write what was said in the channel since lastId, or since a thread began
+  // Write what was said in the channel since lastId, or since a thread began.
+  // False if that couldn't be done, having been reported or stopped.
   async function catchUpChannel(channelId, lastId) {
-    const current = await gameOf(channelId);
-    if (!current || isStopped) return;
+    const current = await findGame(channelId);
+    if (current === FAILED || isStopped) return false;
+    if (!current) return true;
     const channel = await client.channels.fetch(channelId);
     // A channel that isn't a thread held many games in a row: from now on only
-    if (lastId === undefined && !channel.isThread()) return;
+    if (lastId === undefined && !channel.isThread()) return true;
     const games = await store.channelGames(channelId);
     // The current game's first write may still be waiting
     if (!games.some(({ gameId }) => gameId === current.gameId)) {
@@ -269,17 +310,27 @@ function createChat({
     let after = lastId ?? "0";
     let left = MAX_CAUGHT_UP;
     while (left > 0 && !isStopped) {
-      const fetched = await channel.messages.fetch({ limit: PAGE_SIZE, after });
+      // Not kept in discord.js's cache, as there's little memory to spare
+      const fetched = await channel.messages.fetch({
+        limit: PAGE_SIZE,
+        after,
+        cache: false,
+      });
       const page = [...fetched.values()].sort((a, b) =>
         BigInt(a.id) < BigInt(b.id) ? -1 : 1,
       );
-      for (const msg of page.slice(0, left)) await caughtUp(msg);
-      left -= page.length;
+      const taken = page.slice(0, left);
+      for (const msg of taken) await caughtUp(msg);
+      left -= taken.length;
       // Before more are fetched, or the queue would overflow and drop some
       await queue.idle();
-      if (page.length < PAGE_SIZE) return;
+      if (isStopped) return false;
+      // Only now that all of the page is stored; past what isn't chat too
+      if (taken.length) raiseLastId(channelId, taken.at(-1).id);
+      if (page.length < PAGE_SIZE) return true;
       after = page.at(-1).id;
     }
+    return !isStopped;
   }
 
   return {
@@ -290,13 +341,15 @@ function createChat({
     async catchUp(channelIds) {
       // All read now, before anything said live can move one on
       const lastIds = channelIds.map((id) => [id, readLastId(id)]);
-      channelIds.forEach((id) => behind.add(id));
+      channelIds.forEach((id) => behind.set(id, null));
       heard = new Set();
       for (const [channelId, lastId] of lastIds) {
         if (isStopped) break;
         try {
-          await catchUpChannel(channelId, lastId);
+          if (!(await catchUpChannel(channelId, lastId))) continue;
+          const newest = behind.get(channelId);
           behind.delete(channelId);
+          if (newest !== null) noteLive(channelId, newest);
         } catch (err) {
           report(err);
         }
@@ -325,11 +378,13 @@ function createChat({
       const { id } = newMsg;
       if (!text) return remove(id);
       const editedAt = new Date(newMsg.editedTimestamp ?? Date.now());
-      const document = unwritten.get(id);
-      if (document) {
+      const entry = unwritten.get(id);
+      if (entry) {
+        const { document, isCaughtUp } = entry;
         write(
           id,
           document.then((message) => message && { ...message, text, editedAt }),
+          { isCaughtUp, isEdited: true },
         );
       } else {
         queue.push(id, () => store.editChat(id, { text, editedAt }));

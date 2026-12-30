@@ -231,6 +231,18 @@ function openStore(config) {
       await chat().doc(id).set(message);
     },
 
+    // False, with nothing written, for a message that's stored already. Not
+    // ref.create(), which over REST never settles when the document exists.
+    async createChat(id, message) {
+      const ref = chat().doc(id);
+      return db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (snapshot.exists) return false;
+        transaction.set(ref, message);
+        return true;
+      });
+    },
+
     // False, with nothing written, for a message that isn't stored
     async editChat(id, { text, editedAt }) {
       const ref = chat().doc(id);

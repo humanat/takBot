@@ -966,14 +966,15 @@ test("a game taking over a channel marks those before it", async (t) => {
   // Once at the start, for one missed by a restart
   assert.deepStrictEqual(store.marks, [`900 ${gameId}`]);
 
+  // Its end asks again, which marks nothing new
   await resign.execute(h.interaction(channel, ann()));
   await mirror.idle();
-  assert.strictEqual(store.marks.length, 1);
+  assert.deepStrictEqual(store.marks.slice(1), [`900 ${gameId}`]);
 
   await rematch.execute(h.interaction(channel, ann()));
   const second = util.getGameData({ channel }).gameId;
   await mirror.idle();
-  assert.deepStrictEqual(store.marks.slice(1), [`900 ${second}`]);
+  assert.deepStrictEqual(store.marks.slice(2), [`900 ${second}`]);
   assert.deepStrictEqual(errors, []);
 });
 
@@ -1073,6 +1074,22 @@ test("a game first stored after the rematch is marked too", async (t) => {
   store.release();
   await mirror.idle();
   assert.strictEqual(store.games.get(gameId).nextGameId, second);
+});
+
+test("a blind rematch marks nothing until it ends", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed("900", { blind: true });
+  const store = markingStore();
+  const { mirror, errors } = startMirror(t, { store });
+  const second = await rematched(channel);
+  await mirror.idle();
+  assert.ok(store.games.has(gameId));
+  assert.ok(!store.games.get(gameId).nextGameId);
+
+  await resign.execute(h.interaction(channel, ann()));
+  await mirror.idle();
+  assert.strictEqual(store.games.get(gameId).nextGameId, second);
+  assert.deepStrictEqual(errors, []);
 });
 
 test("chat is listened for until the mirror stops", (t) => {

@@ -50,6 +50,16 @@ function fakeStore() {
       }
       store.docs.set(id, doc);
     },
+    async createChat(id, doc) {
+      store.calls.push(["create", id]);
+      if (store.failures > 0) {
+        store.failures--;
+        throw new Error("offline");
+      }
+      if (store.docs.has(id)) return false;
+      store.docs.set(id, doc);
+      return true;
+    },
     async editChat(id, fields) {
       store.calls.push(["edit", id]);
       if (!store.docs.has(id)) return false;
@@ -443,7 +453,9 @@ const writeLastId = (channelId, lastId) =>
   );
 
 const written = (store) =>
-  store.calls.filter(([method]) => method === "write").map(([, id]) => id);
+  store.calls
+    .filter(([method]) => method === "write" || method === "create")
+    .map(([, id]) => id);
 
 test("catching up writes what came after the last one mirrored", async (t) => {
   const { channel, game, store, errors, chat, drain } = setup(t);
@@ -471,7 +483,8 @@ test("catching up writes what came after the last one mirrored", async (t) => {
     via: "discord",
   });
   assert.deepStrictEqual(store.docs.get("4").editedAt, new Date(SENT));
-  assert.strictEqual(lastId(), "4");
+  // Past what isn't chat too, so that it isn't fetched again
+  assert.strictEqual(lastId(), "5");
   assert.deepStrictEqual(errors, []);
 });
 
@@ -509,6 +522,7 @@ test("catching up writes at most 1,000 messages", async (t) => {
     written(store),
     sent.slice(0, 1000).map(({ id }) => id),
   );
+  assert.strictEqual(lastId(), "1000");
   assert.deepStrictEqual(errors, []);
 });
 
@@ -640,4 +654,164 @@ test("the client is told of changes to messages it never saw", () => {
   const { partials } = util.createClient().options;
   assert.ok(partials.includes(Partials.Message));
   assert.ok(partials.includes(Partials.Channel));
+});
+
+test("lastId waits for every write of the page", async (t) => {
+  const { channel, store, errors, chat, drain } = setup(t);
+  writeLastId(THREAD, "0");
+  history(
+    channel,
+    [1, 2, 3].map((id) => later(channel, id)),
+  );
+  store.failures = 1;
+
+  const done = chat.catchUp([THREAD]);
+  await settle();
+  assert.strictEqual(store.docs.size, 2);
+  assert.strictEqual(lastId(), "0");
+  await drain();
+  await done;
+  assert.strictEqual(store.docs.size, 3);
+  assert.strictEqual(lastId(), "3");
+  assert.deepStrictEqual(errors, ["offline"]);
+});
+
+test("a page holding no chat still moves lastId on", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  writeLastId(THREAD, "0");
+  history(channel, [later(channel, 1, { author: { id: "9", bot: true } })]);
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.deepStrictEqual(store.calls, []);
+  assert.strictEqual(lastId(), "1");
+});
+
+// What's said live after a catch-up that couldn't find the game mustn't move
+// lastId past what was missed, which a later one then gets
+async function missedThenCaughtUp({ channel, store, chat, drain }, repair) {
+  chat.onCreate(later(channel, 3));
+  await drain();
+  assert.strictEqual(lastId(), "1");
+  repair();
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.strictEqual(store.docs.has("2"), true);
+  assert.strictEqual(lastId(), "3");
+}
+
+test("a channel Discord couldn't be asked about isn't caught up", async (t) => {
+  const context = setup(t);
+  const { channel, client, errors, chat, drain } = context;
+  writeLastId(THREAD, "1");
+  history(
+    channel,
+    [2, 3].map((id) => later(channel, id)),
+  );
+  const { fetch } = client.channels;
+  client.channels.fetch = async () => {
+    throw new Error("503");
+  };
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.deepStrictEqual(errors, ["503"]);
+  client.channels.fetch = fetch;
+  await missedThenCaughtUp(context, () => {});
+});
+
+test("a channel whose game couldn't be read isn't caught up", async (t) => {
+  const context = setup(t);
+  const { channel, game, errors, chat, drain } = context;
+  writeLastId(THREAD, "1");
+  history(
+    channel,
+    [2, 3].map((id) => later(channel, id)),
+  );
+  const ptn = paths.ptnFile(game.gameId);
+  const text = fs.readFileSync(ptn);
+  fs.rmSync(ptn);
+  fs.mkdirSync(ptn);
+  const repair = () => {
+    fs.rmdirSync(ptn);
+    fs.writeFileSync(ptn, text);
+  };
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.strictEqual(errors.length, 1);
+  repair();
+  await missedThenCaughtUp(context, () => {});
+});
+
+test("a catch-up cut off by stopping leaves lastId", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  writeLastId(THREAD, "1");
+  channel.isThread = () => true;
+  channel.messages = {
+    async fetch() {
+      chat.stop();
+      return new Map([["2", later(channel, 2)]]);
+    },
+  };
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.deepStrictEqual(store.calls, []);
+  assert.strictEqual(lastId(), "1");
+});
+
+test("catching up leaves a message mirrored live as it is", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const live = later(channel, 2);
+  history(channel, [live]);
+  chat.onCreate(live);
+  await drain();
+  const stored = store.docs.get("2");
+  assert.strictEqual(stored.plyIndex, 0);
+
+  for (let start = 0; start < 2; start++) {
+    // As when lastId never got there
+    writeLastId(THREAD, "1");
+    await chat.catchUp([THREAD]);
+    await drain();
+    assert.deepStrictEqual(store.docs.get("2"), stored);
+    assert.strictEqual(lastId(), "2");
+  }
+});
+
+test("a caught-up channel's lastId reaches what was said meanwhile", async (t) => {
+  const { channel, chat, drain } = setup(t);
+  writeLastId(THREAD, "1");
+  history(channel, []);
+  const done = chat.catchUp([THREAD]);
+  chat.onCreate(later(channel, 2));
+  await done;
+  await drain();
+  assert.strictEqual(lastId(), "2");
+});
+
+test("an edit of a message being caught up reaches the stored one", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const old = later(channel, 2);
+  store.docs.set("2", { text: "m2", plyIndex: 4 });
+  history(channel, [old]);
+  store.failures = 1;
+  const done = chat.catchUp([THREAD]);
+  await settle();
+  chat.onUpdate(old, { ...old, content: "new", cleanContent: "new" });
+  await drain();
+  await done;
+  const { text, plyIndex } = store.docs.get("2");
+  assert.deepStrictEqual({ text, plyIndex }, { text: "new", plyIndex: 4 });
+});
+
+test("catching up keeps nothing it fetches in the cache", async (t) => {
+  const { channel, chat } = setup(t);
+  const asked = [];
+  channel.isThread = () => true;
+  channel.messages = {
+    async fetch(options) {
+      asked.push(options);
+      return new Map();
+    },
+  };
+  await chat.catchUp([THREAD]);
+  assert.deepStrictEqual(asked, [{ limit: 100, after: "0", cache: false }]);
 });
