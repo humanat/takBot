@@ -36,19 +36,23 @@ const oneOf =
   (...values) =>
   (v) =>
     values.includes(v);
-const atLeast = (min) => (n) => isInt(n) && n >= min;
+const between = (min, max) => (n) => isInt(n) && n >= min && n <= max;
+// Each piece is held in memory. No standard set has over 50 flats or 2 caps.
+const MAX_PIECES = 100;
+// Far longer than any position needs
+const MAX_TPS_LENGTH = 1000;
 const PARAM_CHECKS = [
   [
     "inactive-interval",
     "inactiveInterval",
     oneOf(864e5, 1728e5, 2592e5, 6048e5, -1),
   ],
-  ["caps", "caps", atLeast(0)],
-  ["flats", "flats", atLeast(3)],
-  ["caps1", "caps1", atLeast(0)],
-  ["flats1", "flats1", atLeast(3)],
-  ["caps2", "caps2", atLeast(0)],
-  ["flats2", "flats2", atLeast(3)],
+  ["caps", "caps", between(0, MAX_PIECES)],
+  ["flats", "flats", between(3, MAX_PIECES)],
+  ["caps1", "caps1", between(0, MAX_PIECES)],
+  ["flats1", "flats1", between(3, MAX_PIECES)],
+  ["caps2", "caps2", between(0, MAX_PIECES)],
+  ["flats2", "flats2", between(3, MAX_PIECES)],
   ["color", "color", oneOf("white", "black")],
   ["highlight", "highlight", oneOf("squares", "pieces", "both", "none")],
   ["flat-counts", "flatCounts", isBool],
@@ -145,37 +149,43 @@ module.exports = {
       option
         .setName("caps")
         .setDescription("Cap stones per player (set by board size)")
-        .setMinValue(0),
+        .setMinValue(0)
+        .setMaxValue(MAX_PIECES),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats")
         .setDescription("Flat stones per player (set by board size)")
-        .setMinValue(3),
+        .setMinValue(3)
+        .setMaxValue(MAX_PIECES),
     )
     .addIntegerOption((option) =>
       option
         .setName("caps1")
         .setDescription("Cap stones for Player 1 (same as the caps option)")
-        .setMinValue(0),
+        .setMinValue(0)
+        .setMaxValue(MAX_PIECES),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats1")
         .setDescription("Flat stones for Player 1 (same as the flats option)")
-        .setMinValue(3),
+        .setMinValue(3)
+        .setMaxValue(MAX_PIECES),
     )
     .addIntegerOption((option) =>
       option
         .setName("caps2")
         .setDescription("Cap stones for Player 2 (same as the caps option)")
-        .setMinValue(0),
+        .setMinValue(0)
+        .setMaxValue(MAX_PIECES),
     )
     .addIntegerOption((option) =>
       option
         .setName("flats2")
         .setDescription("Flat stones for Player 2 (same as the flats option)")
-        .setMinValue(3),
+        .setMinValue(3)
+        .setMaxValue(MAX_PIECES),
     )
     .addIntegerOption((option) =>
       option
@@ -311,6 +321,11 @@ async function startGame(msg, opponent, params = {}) {
   }
   if (tps) {
     // TPS
+    // parseTPS writes out every empty square counted, so a long count would
+    // hang it. No row has ten.
+    if (tps.length > MAX_TPS_LENGTH || /x\d{2,}/i.test(tps)) {
+      return sendMessage(msg, "Invalid TPS notation", true);
+    }
     tpsParsed = parseTPS(tps);
     if (tpsParsed.error) {
       return sendMessage(msg, tpsParsed.error, true);

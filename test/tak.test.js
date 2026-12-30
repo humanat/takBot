@@ -324,3 +324,59 @@ test("a remote start says when it has made a thread, though it fails", async (t)
   assert.strictEqual(msg.rejection, "I wasn't able to create a new channel.");
   assert.strictEqual(msg.madeThread, true);
 });
+
+// A 3x3 TPS of the given length, made long by its move number
+const longTps = (length) => {
+  const start = "x3/x3/x3 1 ";
+  return start + "1".padStart(length - start.length, "0");
+};
+
+for (const [who, start] of Object.entries(callers)) {
+  for (const [what, tps] of [
+    ["x88", "x88 1 1"],
+    ["a count of millions", "x8888888/x3/x3 1 1"],
+    ["1001 characters", longTps(1001)],
+  ]) {
+    test(`${who} with a TPS of ${what} is refused before it's read`, async (t) => {
+      h.useTempRoot(t);
+      const home = h.fakeChannel("500", "tak-challenges");
+      const before = Date.now();
+      assert.strictEqual(await start(home, { tps }), "Invalid TPS notation");
+      assert.ok(Date.now() - before < 500);
+      assert.strictEqual(home.createdThreads.length, 0);
+      assert.deepStrictEqual(ptnFiles(), []);
+    });
+  }
+
+  test(`${who} takes a TPS of 1000 characters`, async (t) => {
+    h.useTempRoot(t);
+    const home = h.fakeChannel("500", "tak-challenges");
+    await start(home, { tps: longTps(1000) });
+    assert.strictEqual(home.createdThreads.length, 1);
+  });
+
+  for (const name of ["caps", "flats", "caps1", "flats1", "caps2", "flats2"]) {
+    test(`${who} takes 100 ${name} and no more`, async (t) => {
+      h.useTempRoot(t);
+      const home = h.fakeChannel("500", "tak-challenges");
+      assert.strictEqual(
+        await start(home, { [name]: 101 }),
+        `Invalid ${name}.`,
+      );
+      assert.strictEqual(home.createdThreads.length, 0);
+      await start(home, { [name]: 100 });
+      const game = util.getGameData({ channel: home.createdThreads[0] });
+      assert.strictEqual(game[name], 100);
+    });
+  }
+}
+
+test("/tak's piece counts stop at 100 in Discord too", () => {
+  const counts = tak.data
+    .toJSON()
+    .options.filter(({ name }) => /^(caps|flats)[12]?$/.test(name));
+  assert.deepStrictEqual(
+    counts.map(({ max_value }) => max_value),
+    Array(6).fill(100),
+  );
+});
