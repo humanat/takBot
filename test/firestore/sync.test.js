@@ -42,7 +42,12 @@ test("a game played in Discord is in Firestore", async (t) => {
     users: h.fakeUsers(),
   };
   const mirror = start(client, {
-    config: { projectId, collectionPrefix: "s_", guilds: { g1: {} } },
+    config: {
+      projectId,
+      collectionPrefix: "s_",
+      guilds: { g1: {} },
+      chat: false,
+    },
     log: () => {},
   });
   t.after(() => mirror.stop());
@@ -98,7 +103,12 @@ test("games before a rematch end, keep their players and lose their channel", as
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
     users: h.fakeUsers(),
   };
-  const config = { projectId, collectionPrefix: "r_", guilds: { g1: {} } };
+  const config = {
+    projectId,
+    collectionPrefix: "r_",
+    guilds: { g1: {} },
+    chat: false,
+  };
   const store = openStore(config);
   const channel = h.fakeChannel("900", "Ann-🆚-Bob");
   const { gameId } = h.seedGame(channel);
@@ -142,7 +152,12 @@ test("an ending that wasn't written survives its channel's deletion", async (t) 
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
     users: h.fakeUsers(),
   };
-  const config = { projectId, collectionPrefix: "d_", guilds: { g1: {} } };
+  const config = {
+    projectId,
+    collectionPrefix: "d_",
+    guilds: { g1: {} },
+    chat: false,
+  };
   const store = openStore(config);
   const ann = h.fakeMember("111", "Ann");
 
@@ -196,7 +211,12 @@ test("starting puts right the stored games a restart left ongoing", async (t) =>
     channels: { fetch: async () => ({ guildId: "g1", parentId: "500" }) },
     users: h.fakeUsers(),
   };
-  const config = { projectId, collectionPrefix: "o_", guilds: { g1: {} } };
+  const config = {
+    projectId,
+    collectionPrefix: "o_",
+    guilds: { g1: {} },
+    chat: false,
+  };
   const store = openStore(config);
   const ann = h.fakeMember("111", "Ann");
   const read = async (id) => {
@@ -255,7 +275,12 @@ test("starting leaves another server's ongoing game as it is", async (t) => {
     channels: { fetch: async () => ({ guildId: "g2", parentId: "500" }) },
     users: h.fakeUsers(),
   };
-  const config = { projectId, collectionPrefix: "g_", guilds: { g2: {} } };
+  const config = {
+    projectId,
+    collectionPrefix: "g_",
+    guilds: { g2: {} },
+    chat: false,
+  };
   const store = openStore(config);
   const channel = h.fakeChannel("900", "Ann-🆚-Bob");
   const { gameId } = h.seedGame(channel);
@@ -289,7 +314,12 @@ test("a player's profile is written, and stays connected", async (t) => {
       fetch: async (id) => ({ displayAvatarURL: () => avatars[id] }),
     },
   };
-  const config = { projectId, collectionPrefix: "p_", guilds: { g1: {} } };
+  const config = {
+    projectId,
+    collectionPrefix: "p_",
+    guilds: { g1: {} },
+    chat: false,
+  };
   const store = openStore(config);
   const channel = h.fakeChannel("900", "Ann-🆚-Bob");
   const { gameId } = h.seedGame(channel);
@@ -328,7 +358,12 @@ test("a stored avatar survives a sync whose fetch fails", async (t) => {
       },
     },
   };
-  const config = { projectId, collectionPrefix: "a_", guilds: { g1: {} } };
+  const config = {
+    projectId,
+    collectionPrefix: "a_",
+    guilds: { g1: {} },
+    chat: false,
+  };
   const channel = h.fakeChannel("900", "Ann-🆚-Bob");
   const { gameId } = h.seedGame(channel);
   const errors = [];

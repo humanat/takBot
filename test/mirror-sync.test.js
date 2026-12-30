@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert");
+const { EventEmitter } = require("events");
 const fs = require("fs");
 const path = require("path");
 const { gameEvents, emitGameChanged } = require("../events");
@@ -19,14 +20,20 @@ const mirrorModule = require("../mirror/index");
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
 // Requests are off, but for the tests of them at the end
-const config = { guilds: { g1: {} }, requests: false };
+const config = { guilds: { g1: {} }, requests: false, chat: false };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 // Records its calls as [method, gameId, documents]
 function fakeStore(overrides = {}) {
   const calls = [];
+  // Which game each channel was said to have moved on to
+  const marks = [];
   const store = {
     calls,
+    marks,
+    setNextGame:
+      overrides.setNextGame ||
+      (async (...args) => void marks.push(args.join(" "))),
     collection: "t_gamesPublic",
     // Not a call: it's made once, at every start
     ongoingGames: overrides.ongoingGames || (async () => []),
@@ -793,7 +800,7 @@ function startListening(t, overrides = {}) {
     ...overrides,
   });
   const mirror = mirrorModule.start(fakeClient(), {
-    config: { guilds: { g1: {} }, requests: true },
+    config: { guilds: { g1: {} }, requests: true, chat: false },
     store,
     log: () => {},
     onError: (err) => errors.push(err.message),
@@ -949,4 +956,172 @@ test("stopping leaves no request waiting to be claimed", async (t) => {
   answers.forEach((answer) => answer(false));
   await mirror.idle();
   assert.strictEqual(claims.length, 8);
+});
+
+test("a game taking over a channel marks those before it", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  const { mirror, store, errors } = startMirror(t);
+  await mirror.idle();
+  // Once at the start, for one missed by a restart
+  assert.deepStrictEqual(store.marks, [`900 ${gameId}`]);
+
+  await resign.execute(h.interaction(channel, ann()));
+  await mirror.idle();
+  assert.strictEqual(store.marks.length, 1);
+
+  await rematch.execute(h.interaction(channel, ann()));
+  const second = util.getGameData({ channel }).gameId;
+  await mirror.idle();
+  assert.deepStrictEqual(store.marks.slice(1), [`900 ${second}`]);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("the channel's current game is marked, whatever the event named", async (t) => {
+  h.useTempRoot(t);
+  const { gameId } = seed();
+  const { mirror, store } = startMirror(t);
+  emitGameChanged("900", "start", "1643099406110gone");
+  emitGameChanged("901", "rematch", "1643099406110none");
+  await mirror.idle();
+  assert.deepStrictEqual([...new Set(store.marks)], [`900 ${gameId}`]);
+});
+
+test("a failed mark is retried", async (t) => {
+  h.useTempRoot(t);
+  seed();
+  let attempts = 0;
+  const store = fakeStore({
+    async setNextGame() {
+      if (++attempts === 1) throw new Error("offline");
+    },
+  });
+  const { mirror, timers } = startMirror(t, { store });
+  await settle();
+  assert.strictEqual(timers.length, 1);
+  timers[0]();
+  await mirror.idle();
+  assert.strictEqual(attempts, 2);
+});
+
+// A store that keeps which game came next as the real one does, with the
+// writes of one game held back until released
+function markingStore() {
+  const games = new Map();
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const store = fakeStore({
+    async writeGame(gameId, { game }) {
+      if (gameId === store.heldId) await held;
+      games.set(gameId, game.discord);
+    },
+    async writeGameKeepingPlayers(gameId, { game }) {
+      if (gameId === store.heldId) await held;
+      const nextGameId = games.get(gameId)?.nextGameId;
+      games.set(gameId, {
+        ...game.discord,
+        ...(nextGameId && { nextGameId }),
+      });
+    },
+    async setNextGame(channelId, nextGameId) {
+      for (const [id, discord] of games) {
+        if (id === nextGameId || discord.nextGameId) continue;
+        games.set(id, { ...discord, nextGameId });
+      }
+    },
+  });
+  return Object.assign(store, { games, release: () => release() });
+}
+
+async function rematched(channel) {
+  await resign.execute(h.interaction(channel, ann()));
+  await rematch.execute(h.interaction(channel, ann()));
+  return util.getGameData({ channel }).gameId;
+}
+
+test("a write under way when the rematch starts doesn't undo the mark", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  const store = markingStore();
+  const { mirror, errors } = startMirror(t, { store });
+  await mirror.idle();
+
+  store.heldId = gameId;
+  await h.play(channel, ["a1"]);
+  await settle();
+  const second = await rematched(channel);
+  await settle();
+  assert.strictEqual(store.games.get(gameId).nextGameId, second);
+
+  // The plain write lands after the mark
+  store.release();
+  await mirror.idle();
+  assert.strictEqual(store.games.get(gameId).nextGameId, second);
+  assert.ok(!store.games.get(second).nextGameId);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a game first stored after the rematch is marked too", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  const store = markingStore();
+  store.heldId = gameId;
+  const { mirror } = startMirror(t, { store });
+  await settle();
+  const second = await rematched(channel);
+  await settle();
+  store.release();
+  await mirror.idle();
+  assert.strictEqual(store.games.get(gameId).nextGameId, second);
+});
+
+test("chat is listened for until the mirror stops", (t) => {
+  h.useTempRoot(t);
+  const events = [
+    "messageCreate",
+    "messageUpdate",
+    "messageDelete",
+    "messageDeleteBulk",
+  ];
+  for (const chat of [undefined, false]) {
+    const client = Object.assign(new EventEmitter(), fakeClient());
+    const mirror = mirrorModule.start(client, {
+      config: { ...config, chat },
+      store: fakeStore(),
+      log: () => {},
+    });
+    const count = () => events.map((event) => client.listenerCount(event));
+    const expected = chat === false ? 0 : 1;
+    assert.deepStrictEqual(
+      count(),
+      events.map(() => expected),
+    );
+    assert.strictEqual(mirror.chat === null, chat === false);
+    mirror.stop();
+    assert.deepStrictEqual(count(), [0, 0, 0, 0]);
+  }
+});
+
+test("stopping doesn't wait for the chat's retries", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  channel.guildId = "g1";
+  const client = Object.assign(new EventEmitter(), fakeClient());
+  const store = fakeStore();
+  store.writeChat = async () => {
+    throw new Error("offline");
+  };
+  const mirror = mirrorModule.start(client, {
+    config: { ...config, chat: true },
+    store,
+    log: () => {},
+    onError: () => {},
+    setTimeout: () => {},
+  });
+  client.emit("messageCreate", {
+    ...h.discordMessage(channel, ann(), "hi"),
+    id: "1",
+  });
+  await settle();
+  assert.strictEqual(mirror.stop(), undefined);
 });

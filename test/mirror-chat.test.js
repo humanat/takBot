@@ -4,6 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const paths = require("../paths");
 const { chatText, createChat } = require("../mirror/chat");
+const util = require("../util");
+const { Partials } = require("discord.js");
 const resign = require("../commands/resign");
 const rematch = require("../commands/rematch");
 const h = require("./helpers");
@@ -35,6 +37,11 @@ function fakeStore() {
     docs: new Map(),
     calls: [],
     failures: 0,
+    // What channelGames answers, by channel
+    games: {},
+    async channelGames(channelId) {
+      return store.games[channelId] ?? [];
+    },
     async writeChat(id, doc) {
       store.calls.push(["write", id]);
       if (store.failures > 0) {
@@ -63,11 +70,12 @@ function setup(t, { seed, guild = GUILD } = {}) {
   channel.guildId = guild;
   const game = seed === null ? null : h.seedGame(channel, seed);
   const fetches = [];
+  const channels = new Map();
   const client = {
     channels: {
       async fetch(id) {
         fetches.push(id);
-        return channel;
+        return channels.get(id) ?? channel;
       },
     },
   };
@@ -94,6 +102,7 @@ function setup(t, { seed, guild = GUILD } = {}) {
     channel,
     game,
     client,
+    channels,
     fetches,
     store,
     errors,
@@ -399,4 +408,236 @@ test("after stop, nothing more is written", async (t) => {
   chat.onCreate(message(channel, "more", { id: "1001" }));
   await drain();
   assert.deepStrictEqual(store.calls, [["write", "1000"]]);
+});
+
+// The channel's history, answered as discord.js does: the messages after an id
+// that are closest to it, newest first
+function history(channel, messages, { isThread = true } = {}) {
+  const asked = [];
+  channel.isThread = () => isThread;
+  channel.messages = {
+    async fetch({ limit, after }) {
+      asked.push(after);
+      const page = messages
+        .filter(({ id }) => BigInt(id) > BigInt(after))
+        .sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1))
+        .slice(0, limit);
+      return new Map(page.reverse().map((msg) => [msg.id, msg]));
+    },
+  };
+  return asked;
+}
+
+// Sent after the seeded game was started
+const later = (channel, id, fields) =>
+  message(channel, `m${id}`, {
+    id: String(id),
+    createdTimestamp: Date.now() + Number(id),
+    ...fields,
+  });
+
+const writeLastId = (channelId, lastId) =>
+  fs.writeFileSync(
+    path.join(paths.channelDir(channelId), "meta", "chat.json"),
+    JSON.stringify({ lastId }),
+  );
+
+const written = (store) =>
+  store.calls.filter(([method]) => method === "write").map(([, id]) => id);
+
+test("catching up writes what came after the last one mirrored", async (t) => {
+  const { channel, game, store, errors, chat, drain } = setup(t);
+  writeLastId(THREAD, "2");
+  const sent = [1, 2, 3, 4].map((id) => later(channel, id));
+  sent.push(later(channel, 5, { author: { id: "9", bot: true } }));
+  sent[3].editedTimestamp = SENT;
+  const asked = history(channel, sent);
+
+  await chat.catchUp([THREAD]);
+  await drain();
+
+  assert.deepStrictEqual(asked, ["2"]);
+  assert.deepStrictEqual(written(store), ["3", "4"]);
+  assert.deepStrictEqual(store.docs.get("3"), {
+    gameId: game.gameId,
+    channelId: THREAD,
+    discordId: "111",
+    name: "Ann",
+    avatar: "https://cdn/ann.png?size=128",
+    text: "m3",
+    createdAt: new Date(sent[2].createdTimestamp),
+    editedAt: null,
+    plyIndex: null,
+    via: "discord",
+  });
+  assert.deepStrictEqual(store.docs.get("4").editedAt, new Date(SENT));
+  assert.strictEqual(lastId(), "4");
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a thread never mirrored is read from its start", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const asked = history(channel, [later(channel, 1)]);
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.deepStrictEqual(asked, ["0"]);
+  assert.deepStrictEqual(written(store), ["1"]);
+});
+
+test("a channel that isn't a thread, never mirrored, isn't fetched", async (t) => {
+  const { channel, store, errors, chat, drain } = setup(t);
+  const asked = history(channel, [later(channel, 1)], { isThread: false });
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.deepStrictEqual(asked, []);
+  assert.deepStrictEqual(store.calls, []);
+  assert.deepStrictEqual(errors, []);
+  // Nothing was skipped, so what's said now moves the mark on
+  chat.onCreate(later(channel, 2));
+  await drain();
+  assert.strictEqual(lastId(), "2");
+});
+
+test("catching up writes at most 1,000 messages", async (t) => {
+  const { channel, store, errors, chat, drain } = setup(t);
+  const sent = Array.from({ length: 1500 }, (_, i) => later(channel, i + 1));
+  const asked = history(channel, sent);
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.strictEqual(asked.length, 10);
+  assert.deepStrictEqual(
+    written(store),
+    sent.slice(0, 1000).map(({ id }) => id),
+  );
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a caught-up message goes to the game it was sent in", async (t) => {
+  const { channel, game, store, chat, drain } = setup(t);
+  await resign.execute(h.interaction(channel, h.fakeMember("111", "Ann")));
+  await rematch.execute(h.interaction(channel, h.fakeMember("111", "Ann")));
+  const second = util.getGameData({ channel }).gameId;
+  assert.notStrictEqual(second, game.gameId);
+  const start = Date.now() - 10_000;
+  store.games[THREAD] = [
+    { gameId: game.gameId, createdAt: new Date(start) },
+    { gameId: second, createdAt: new Date(start + 100) },
+  ];
+  history(
+    channel,
+    [-1, 0, 99, 100, 101].map((offset, i) =>
+      message(channel, "hi", {
+        id: String(i + 1),
+        createdTimestamp: start + offset,
+      }),
+    ),
+  );
+
+  await chat.catchUp([THREAD]);
+  await drain();
+
+  assert.deepStrictEqual(
+    [...store.docs].map(([id, { gameId }]) => [id, gameId]),
+    [
+      ["2", game.gameId],
+      ["3", game.gameId],
+      ["4", second],
+      ["5", second],
+    ],
+  );
+});
+
+test("a current game that isn't stored yet still gets its messages", async (t) => {
+  const { channel, game, store, chat, drain } = setup(t);
+  store.games[THREAD] = [{ gameId: "earlier", createdAt: new Date(SENT) }];
+  history(channel, [later(channel, 1)]);
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.strictEqual(store.docs.get("1").gameId, game.gameId);
+});
+
+test("a failed fetch is reported once, and the next channel is done", async (t) => {
+  const { channel, channels, store, errors, chat, drain } = setup(t);
+  channel.isThread = () => true;
+  channel.messages = {
+    async fetch() {
+      throw new Error("Missing Access");
+    },
+  };
+  const other = h.fakeChannel("901", "Cy-🆚-Di");
+  other.guildId = GUILD;
+  h.seedGame(other);
+  history(other, [later(other, 2)]);
+  channels.set("901", other);
+
+  await chat.catchUp([THREAD, "901"]);
+  await drain();
+
+  assert.deepStrictEqual(errors, ["Missing Access"]);
+  assert.deepStrictEqual(written(store), ["2"]);
+  // Left for the next start: what's said now doesn't skip what was missed
+  chat.onCreate(later(channel, 3));
+  await drain();
+  assert.strictEqual(store.docs.has("3"), true);
+  assert.strictEqual(fs.existsSync(chatFile()), false);
+});
+
+test("a message said before its channel's turn skips nothing", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  writeLastId(THREAD, "1");
+  const live = later(channel, 3);
+  history(channel, [later(channel, 2), live]);
+
+  const done = chat.catchUp([THREAD]);
+  chat.onCreate(live);
+  await done;
+  await drain();
+
+  assert.deepStrictEqual(written(store).sort(), ["2", "3"]);
+  // Mirrored live, it isn't written again without its place in the game
+  assert.strictEqual(store.docs.get("3").plyIndex, 0);
+});
+
+test("a message deleted while it's fetched isn't written", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const gone = later(channel, 1);
+  channel.isThread = () => true;
+  channel.messages = {
+    async fetch() {
+      chat.onDelete(gone);
+      return new Map([[gone.id, gone]]);
+    },
+  };
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.strictEqual(store.docs.size, 0);
+});
+
+test("a caught-up author's name is the server's", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  let asked = 0;
+  const guild = {
+    members: {
+      async fetch() {
+        asked++;
+        return { displayName: "Annie", displayAvatarURL: () => "annie.png" };
+      },
+    },
+  };
+  const fields = { member: null, guild, author: { id: "111", username: "a" } };
+  history(channel, [later(channel, 1, fields), later(channel, 2, fields)]);
+  await chat.catchUp([THREAD]);
+  await drain();
+  const { name, avatar } = store.docs.get("2");
+  assert.deepStrictEqual(
+    { name, avatar },
+    { name: "Annie", avatar: "annie.png" },
+  );
+  assert.strictEqual(asked, 1);
+});
+
+test("the client is told of changes to messages it never saw", () => {
+  const { partials } = util.createClient().options;
+  assert.ok(partials.includes(Partials.Message));
+  assert.ok(partials.includes(Partials.Channel));
 });

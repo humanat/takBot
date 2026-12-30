@@ -39,7 +39,12 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 
 Each player of a mirrored game also gets a public profile (name and avatar) in the `profiles` collection, under the same prefix, by Discord ID.
 
-The messages people send in a mirrored game's thread or channel are mirrored into the `chat` collection, under the same prefix, with their authors' names and avatars.
+The messages people send in a mirrored game's thread or channel are mirrored into the `chat` collection, under the same prefix, with their authors' names and avatars. Edits and deletions are too.
+
+When takBot starts, it catches up on what was said while it was down, up to 1,000 messages per channel. It doesn't catch up on:
+
+- edits and deletions made while it was down;
+- the history of a channel that isn't a thread and has had nothing mirrored yet, as the older per-game channels held many games in a row. Those are mirrored from then on only.
 
 Blind games are mirrored only once they end. Games started with the scratch board off are mirrored as they're played, with the scratch board and analysis off in PTN Ninja until they end.
 

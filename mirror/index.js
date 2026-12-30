@@ -1,14 +1,17 @@
 // Mirrors takBot's games into Firestore, in the background: each change, and
 // on startup everything there is. A job only names a game; what's written is
 // read from takBot's files when the job runs, so a late job writes the latest
-// state rather than an old one. Also listens for the requests PTN Ninja makes.
+// state rather than an old one. Also mirrors the chat of games' channels, and
+// listens for the requests PTN Ninja makes.
 const fs = require("fs");
 const path = require("path");
 const { setImmediate: nextTurn } = require("timers/promises");
+const { Events } = require("discord.js");
 const { gameEvents } = require("../events");
 const paths = require("../paths");
 const { getGameData, setLiveLink } = require("../util");
 const { buildGame, isHiddenWhileOngoing } = require("./build");
+const { createChat } = require("./chat");
 const { loadConfig } = require("./config");
 const { discordFile, readDiscordFile, resolveDiscord } = require("./discord");
 const profiles = require("./profiles");
@@ -22,9 +25,10 @@ const KEPT_MS = 3 * DAY_MS;
 const RELISTEN_MS = 60e3;
 
 // Bring one game's documents up to date with takBot's files. Rejects only
-// when the store does, so that only that is retried.
+// when the store does, so that only that is retried. onMovedOn is told when the
+// game written is no longer its channel's.
 async function syncGame(
-  { store, config, client, onError = console.error },
+  { store, config, client, onError = console.error, onMovedOn },
   { channelId, gameId },
 ) {
   const isChannelGone = () => !fs.existsSync(paths.channelDir(channelId));
@@ -65,11 +69,18 @@ async function syncGame(
     discord: { ...discord, channelId, exists: true },
   });
   if (!documents) return;
-  if (currentId === gameId) {
-    await store.writeGame(gameId, documents);
-  } else {
-    // A rematch has given the channel to a newer game, so this one has ended
-    await store.writeGameKeepingPlayers(gameId, documents);
+  try {
+    if (currentId === gameId) {
+      await store.writeGame(gameId, documents);
+    } else {
+      // A rematch has given the channel to a newer game, so this one has ended
+      await store.writeGameKeepingPlayers(gameId, documents);
+    }
+  } finally {
+    // What was just written may not say which game came next: a rematch during
+    // the write can have been marked before it landed
+    const nextId = getGameData({ channelId })?.gameId;
+    if (nextId && nextId !== gameId) onMovedOn?.(channelId);
   }
   // Deleted during the write, the channel may have been marked gone before
   // this game said that it exists
@@ -245,11 +256,23 @@ function start(
       // Leaves the Discord action that made the change to go on first
       await nextTurn();
       if (isStopped) return;
-      await syncGame({ store, config, client, onError }, job);
+      if (job.isNext) return markNext(job.channelId);
+      await syncGame({ store, config, client, onError, onMovedOn }, job);
     },
     setTimeout,
     onError,
   });
+
+  // Marks the games before the channel's current one, which is read now: the
+  // change that asked for this may have named an earlier one
+  async function markNext(channelId) {
+    const gameId = getGameData({ channelId })?.gameId;
+    if (gameId) await store.setNextGame(channelId, gameId);
+  }
+
+  function onMovedOn(channelId) {
+    queue.push(`next:${channelId}`, { channelId, isNext: true });
+  }
 
   // The games pushed so far, until catchUp is done with them
   let pushed = new Set();
@@ -259,6 +282,11 @@ function start(
     if (!gameId) return;
     pushed?.add(gameId);
     queue.push(gameId, { channelId, gameId });
+  }
+
+  function changed(change) {
+    push(change);
+    if (["start", "rematch"].includes(change.kind)) onMovedOn(change.channelId);
   }
 
   // A game that was cancelled, deleted or rematched may have lost its last job
@@ -283,8 +311,29 @@ function start(
   if (config.appUrl) {
     setLiveLink((channelId, gameId) => appLink(config, channelId, gameId));
   }
-  gameEvents.on("changed", push);
-  findGames(onError).forEach(push);
+  const chat =
+    config.chat !== false
+      ? createChat({ store, config, client, onError, setTimeout })
+      : null;
+  const listeners = chat
+    ? [
+        [Events.MessageCreate, chat.onCreate],
+        [Events.MessageUpdate, chat.onUpdate],
+        [Events.MessageDelete, chat.onDelete],
+        [Events.MessageBulkDelete, chat.onBulkDelete],
+      ]
+    : [];
+  listeners.forEach(([event, listener]) => client.on(event, listener));
+  gameEvents.on("changed", changed);
+  const games = findGames(onError);
+  games.forEach(push);
+  // For a game that took over while takBot wasn't running to mark it
+  games.forEach(({ channelId }) => onMovedOn(channelId));
+  const chatCaughtUp = chat
+    ?.catchUp(games.map(({ channelId }) => channelId))
+    .catch(() => {
+      // onError threw, so there's nowhere left to report it
+    });
   const caughtUp = catchUp().catch(() => {
     // onError threw, so there's nowhere left to report it
   });
@@ -294,11 +343,14 @@ function start(
       : null;
 
   return {
+    chat,
     // Writes already under way finish; nothing else is written or retried
     stop() {
       isStopped = true;
       requests?.stop();
-      gameEvents.off("changed", push);
+      chat?.stop();
+      listeners.forEach(([event, listener]) => client.off(event, listener));
+      gameEvents.off("changed", changed);
       lookUpChannel = null;
       setLiveLink(null);
     },
@@ -309,6 +361,8 @@ function start(
       // Before the jobs, as a request's action adds to them
       await requests?.idle();
       await queue.idle();
+      await chatCaughtUp;
+      await chat?.idle();
     },
   };
 }

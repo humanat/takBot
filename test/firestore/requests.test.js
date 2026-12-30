@@ -84,7 +84,7 @@ function setup(t) {
 async function startMirror(t, client, overrides = {}) {
   const errors = [];
   const mirror = start(client, {
-    config: { ...config, ...overrides },
+    config: { ...config, chat: false, ...overrides },
     log: () => {},
     onError: (err) => errors.push(err),
   });

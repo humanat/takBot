@@ -155,3 +155,25 @@ test("deleteGame deletes that game's chat and no other's", async () => {
   assert.strictEqual((await chat("quiet").get()).exists, true);
   assert.strictEqual(await discordOf("chatty"), undefined);
 });
+
+test("channelGames lists the channel's games, oldest first", async () => {
+  const store = openTestStore();
+  const at = (minute) => new Date(Date.UTC(2026, 0, 1, 0, minute));
+  for (const [id, channelId, minute] of [
+    ["listed-late", "905", 2],
+    ["listed-early", "905", 1],
+    ["listed-elsewhere", "906", 0],
+  ]) {
+    const { game, root } = inChannel(channelId);
+    await store.writeGame(id, {
+      game: { ...game, createdAt: at(minute) },
+      root,
+    });
+  }
+
+  assert.deepStrictEqual(await store.channelGames("905"), [
+    { gameId: "listed-early", createdAt: at(1) },
+    { gameId: "listed-late", createdAt: at(2) },
+  ]);
+  assert.deepStrictEqual(await store.channelGames("907"), []);
+});

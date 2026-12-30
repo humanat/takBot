@@ -181,6 +181,21 @@ function openStore(config) {
       });
     },
 
+    // The games played in the channel, oldest first
+    async channelGames(channelId) {
+      const { docs } = await db
+        .collection(collection)
+        .where("discord.channelId", "==", channelId)
+        .select("createdAt")
+        .get();
+      return docs
+        .map((game) => ({
+          gameId: game.id,
+          createdAt: game.get("createdAt").toDate(),
+        }))
+        .sort((a, b) => a.createdAt - b.createdAt);
+    },
+
     // The games stored as unfinished, but for those with no channel
     async ongoingGames() {
       const { docs } = await db

@@ -15,6 +15,9 @@ const CHAT_TYPES = [0, 19];
 const MAX_TEXT_LENGTH = 4000;
 const MAX_WAITING = 500;
 const DROP_REPORT_MS = 60e3;
+// Of one channel, at one start
+const MAX_CAUGHT_UP = 1000;
+const PAGE_SIZE = 100;
 
 // A message's words and attachments as they're stored
 function storedText(msg) {
@@ -40,33 +43,41 @@ function chatText(msg) {
   return storedText(msg);
 }
 
-function avatarOf(msg) {
+function avatarOf(msg, member) {
   try {
-    return (msg.member ?? msg.author).displayAvatarURL({ size: 128 });
+    return (member ?? msg.author).displayAvatarURL({ size: 128 });
   } catch {
     return null;
   }
 }
 
-const authorOf = (msg) => ({
+const authorOf = (msg, member = msg.member) => ({
   discordId: msg.author.id,
-  name: msg.member?.displayName ?? msg.author.username,
-  avatar: avatarOf(msg),
+  name: member?.displayName ?? msg.author.username,
+  avatar: avatarOf(msg, member),
 });
+
+const chatFile = (channelId) =>
+  path.join(paths.channelDir(channelId), "meta", "chat.json");
+
+// The newest id mirrored in the channel, or undefined
+function readLastId(channelId) {
+  try {
+    const text = fs.readFileSync(chatFile(channelId), "utf8");
+    return String(BigInt(JSON.parse(text).lastId));
+  } catch {
+    // Absent or damaged: it's written afresh
+    return undefined;
+  }
+}
 
 // Keep the newest id mirrored in the channel, for catching up from
 function raiseLastId(channelId, id) {
-  const file = path.join(paths.channelDir(channelId), "meta", "chat.json");
-  let lastId;
-  try {
-    lastId = BigInt(JSON.parse(fs.readFileSync(file, "utf8")).lastId);
-  } catch {
-    // Absent or damaged: it's written afresh
-  }
-  if (lastId !== undefined && lastId >= BigInt(id)) return;
+  const lastId = readLastId(channelId);
+  if (lastId !== undefined && BigInt(lastId) >= BigInt(id)) return;
   try {
     // Never makes the folder: the channel may have been deleted
-    fs.writeFileSync(file, JSON.stringify({ lastId: id }));
+    fs.writeFileSync(chatFile(channelId), JSON.stringify({ lastId: id }));
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
@@ -84,6 +95,12 @@ function createChat({
   // The messages still to be written, by id, so that an edit can change one
   // that isn't stored yet: promises of documents
   const unwritten = new Map();
+  // The channels yet to be caught up. What's said there live leaves lastId as
+  // it is, so that nothing missed before it is skipped, now or at a later start.
+  const behind = new Set();
+  // While catching up, the messages the gateway has told of, which what was
+  // fetched must not write again or bring back
+  let heard = null;
 
   function report(err) {
     try {
@@ -130,13 +147,14 @@ function createChat({
     }
   }
 
-  function write(id, document) {
+  function write(id, document, { isCaughtUp = false } = {}) {
     unwritten.set(id, document);
     queue.push(id, async () => {
       const message = await document;
       if (message) {
         await store.writeChat(id, message);
-        if (message.via === "discord") {
+        const { channelId, via } = message;
+        if (via === "discord" && (isCaughtUp || !behind.has(channelId))) {
           try {
             raiseLastId(message.channelId, id);
           } catch (err) {
@@ -150,6 +168,7 @@ function createChat({
   }
 
   function remove(id) {
+    heard?.add(id);
     unwritten.delete(id);
     queue.push(id, () => store.deleteChat([id]));
   }
@@ -157,6 +176,7 @@ function createChat({
   // Reads all it needs of the message before returning
   function create(msg, { text, author, via }) {
     const { channelId } = msg;
+    heard?.add(msg.id);
     const message = {
       channelId,
       ...author,
@@ -194,8 +214,95 @@ function createChat({
     if (!isElsewhere(msg)) remove(msg.id);
   }
 
+  // Write what was said in the channel since lastId, or since a thread began
+  async function catchUpChannel(channelId, lastId) {
+    const current = await gameOf(channelId);
+    if (!current || isStopped) return;
+    const channel = await client.channels.fetch(channelId);
+    // A channel that isn't a thread held many games in a row: from now on only
+    if (lastId === undefined && !channel.isThread()) return;
+    const games = await store.channelGames(channelId);
+    // The current game's first write may still be waiting
+    if (!games.some(({ gameId }) => gameId === current.gameId)) {
+      const createdAt = new Date(Number(current.gameId.slice(0, 13)));
+      games.push({ gameId: current.gameId, createdAt });
+      games.sort((a, b) => a.createdAt - b.createdAt);
+    }
+
+    // A fetched message comes without its author's membership of the server
+    const members = new Map();
+    function memberOf(msg) {
+      if (msg.member || !msg.guild) return msg.member;
+      const { id } = msg.author;
+      if (!members.has(id)) {
+        // They may have left it
+        members.set(
+          id,
+          msg.guild.members.fetch(id).catch(() => null),
+        );
+      }
+      return members.get(id);
+    }
+
+    async function caughtUp(msg) {
+      const text = chatText(msg);
+      if (!text) return;
+      const game = games.findLast(
+        ({ createdAt }) => createdAt.getTime() <= msg.createdTimestamp,
+      );
+      if (!game) return;
+      const member = await memberOf(msg);
+      if (isStopped || heard.has(msg.id)) return;
+      const message = {
+        gameId: game.gameId,
+        channelId,
+        ...authorOf(msg, member),
+        text,
+        createdAt: new Date(msg.createdTimestamp),
+        editedAt: msg.editedTimestamp ? new Date(msg.editedTimestamp) : null,
+        plyIndex: null,
+        via: "discord",
+      };
+      write(msg.id, Promise.resolve(message), { isCaughtUp: true });
+    }
+
+    let after = lastId ?? "0";
+    let left = MAX_CAUGHT_UP;
+    while (left > 0 && !isStopped) {
+      const fetched = await channel.messages.fetch({ limit: PAGE_SIZE, after });
+      const page = [...fetched.values()].sort((a, b) =>
+        BigInt(a.id) < BigInt(b.id) ? -1 : 1,
+      );
+      for (const msg of page.slice(0, left)) await caughtUp(msg);
+      left -= page.length;
+      // Before more are fetched, or the queue would overflow and drop some
+      await queue.idle();
+      if (page.length < PAGE_SIZE) return;
+      after = page.at(-1).id;
+    }
+  }
+
   return {
     gameOf,
+
+    // Writes what was missed while takBot wasn't listening, a channel at a
+    // time. Never rejects: a channel that fails is left for the next start.
+    async catchUp(channelIds) {
+      // All read now, before anything said live can move one on
+      const lastIds = channelIds.map((id) => [id, readLastId(id)]);
+      channelIds.forEach((id) => behind.add(id));
+      heard = new Set();
+      for (const [channelId, lastId] of lastIds) {
+        if (isStopped) break;
+        try {
+          await catchUpChannel(channelId, lastId);
+          behind.delete(channelId);
+        } catch (err) {
+          report(err);
+        }
+      }
+      heard = null;
+    },
 
     onCreate: safely((msg) => {
       if (isElsewhere(msg)) return;

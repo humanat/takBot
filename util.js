@@ -191,6 +191,9 @@ module.exports = {
         Discord.GatewayIntentBits.GuildMessages,
         Discord.GatewayIntentBits.MessageContent,
       ],
+      // Without these, the mirror never hears of an edit or deletion of a
+      // message sent before takBot started
+      partials: [Discord.Partials.Message, Discord.Partials.Channel],
     });
     return client;
   },
