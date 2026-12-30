@@ -266,10 +266,12 @@ function start(
 
   // Marks the games before the channel's current one, which is read now: the
   // change that asked for this may have named an earlier one. Not while that
-  // one is hidden, as there'd be nothing to go on to; its end asks again.
+  // one is hidden, as there'd be nothing to go on to; its end asks again. Nor
+  // for a cancelled game, which the channel still names.
   async function markNext(channelId) {
     const gameData = getGameData({ channelId });
     if (!gameData?.gameId) return;
+    if (!fs.existsSync(paths.ptnFile(gameData.gameId))) return;
     const isOngoing = isGameOngoing({ channelId });
     if (isOngoing && isHiddenWhileOngoing(gameData)) return;
     await store.setNextGame(channelId, gameData.gameId);

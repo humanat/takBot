@@ -94,7 +94,7 @@ test("deleteChat deletes those named, stored or not", async () => {
   assert.strictEqual((await chat("spared").get()).exists, true);
 });
 
-test("setNextGame marks the channel's earlier games, once", async () => {
+test("setNextGame points the channel's earlier games at the latest", async () => {
   const store = openTestStore();
   await store.writeGame("next-earlier", inChannel("901"));
   await store.writeGame(
@@ -107,12 +107,32 @@ test("setNextGame marks the channel's earlier games, once", async () => {
   await store.setNextGame("901", "next-new");
 
   assert.strictEqual((await discordOf("next-earlier")).nextGameId, "next-new");
-  assert.strictEqual(
-    (await discordOf("next-marked")).nextGameId,
-    "next-before",
-  );
+  // A pointer at a game that didn't last is put right
+  assert.strictEqual((await discordOf("next-marked")).nextGameId, "next-new");
   assert.ok(!("nextGameId" in (await discordOf("next-new"))));
   assert.ok(!("nextGameId" in (await discordOf("next-elsewhere"))));
+});
+
+test("deleteGame clears the pointers to the game", async () => {
+  const store = openTestStore();
+  await store.writeGame(
+    "pointing",
+    inChannel("908", { nextGameId: "cancelled" }),
+  );
+  await store.writeGame(
+    "pointing-on",
+    inChannel("908", { nextGameId: "lasting" }),
+  );
+  await store.writeGame("cancelled", inChannel("908"));
+
+  await store.deleteGame("cancelled");
+
+  assert.deepStrictEqual(await discordOf("pointing"), {
+    channelId: "908",
+    guildId: "800",
+    exists: true,
+  });
+  assert.strictEqual((await discordOf("pointing-on")).nextGameId, "lasting");
 });
 
 test("a game written again keeps which came next", async () => {

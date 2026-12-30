@@ -128,9 +128,10 @@ function createChat({
     onError: report,
   });
 
-  // The game the channel's chat belongs to now, null when there's none to
-  // mirror, or FAILED, once reported, when that couldn't be found out
-  async function findGame(channelId) {
+  // The game the channel's chat belongs to now, or the one it was sent for,
+  // null when there's none to mirror, or FAILED, once reported, when that
+  // couldn't be found out
+  async function findGame(channelId, sentFor) {
     let hasFailed = false;
     function fail(err) {
       hasFailed = true;
@@ -145,9 +146,15 @@ function createChat({
       if (!Object.hasOwn(config.guilds, discord.guildId)) return null;
 
       const gameData = util.getGameData({ channelId });
-      const gameId = gameData?.gameId;
-      if (!gameId) return null;
-      if (util.isGameOngoing({ channelId }) && isHiddenWhileOngoing(gameData)) {
+      const currentId = gameData?.gameId;
+      if (!currentId) return null;
+      const gameId = sentFor ?? currentId;
+      // A game the channel has moved on from has ended, so isn't hidden
+      if (
+        gameId === currentId &&
+        util.isGameOngoing({ channelId }) &&
+        isHiddenWhileOngoing(gameData)
+      ) {
         return null;
       }
       const ptn = fs.readFileSync(paths.ptnFile(gameId), "utf8");
@@ -159,9 +166,10 @@ function createChat({
     }
   }
 
-  // The game the channel's chat belongs to now, or null
-  async function gameOf(channelId) {
-    const game = await findGame(channelId);
+  // The game the channel's chat belongs to now, or the one it was sent for, or
+  // null
+  async function gameOf(channelId, sentFor) {
+    const game = await findGame(channelId, sentFor);
     return game === FAILED ? null : game;
   }
 
@@ -213,7 +221,7 @@ function createChat({
   }
 
   // Reads all it needs of the message before returning
-  function create(msg, { text, author, via }) {
+  function create(msg, { text, author, via, gameId }) {
     const { channelId } = msg;
     heard?.add(msg.id);
     const message = {
@@ -224,7 +232,7 @@ function createChat({
       editedAt: null,
       via,
     };
-    const document = gameOf(channelId)
+    const document = gameOf(channelId, gameId)
       .then((game) => game && { ...message, ...game })
       .catch((err) => {
         report(err);
@@ -236,6 +244,9 @@ function createChat({
   // Another server's messages are no concern of the store's
   const isElsewhere = (msg) =>
     !!msg.guildId && !Object.hasOwn(config.guilds, msg.guildId);
+
+  // Whether the channel has ever held a game, and so may have chat stored
+  const hasGame = ({ channelId }) => !!util.getGameData({ channelId })?.gameId;
 
   // A handler that never throws, and does nothing once stopped
   const safely =
@@ -250,7 +261,7 @@ function createChat({
     };
 
   function deleted(msg) {
-    if (!isElsewhere(msg)) remove(msg.id);
+    if (!isElsewhere(msg) && hasGame(msg)) remove(msg.id);
   }
 
   // Write what was said in the channel since lastId, or since a thread began.
@@ -367,7 +378,7 @@ function createChat({
     onUpdate: safely((oldMsg, newMsg) => {
       if (newMsg.partial || isElsewhere(newMsg)) return;
       // takBot's own posts are never taken from the gateway
-      if (!isFromPerson(newMsg)) return;
+      if (!isFromPerson(newMsg) || !hasGame(newMsg)) return;
       const text = chatText(newMsg);
       if (oldMsg.partial) {
         // Never edited, so it's something else about it that changed
@@ -395,11 +406,13 @@ function createChat({
 
     onBulkDelete: safely((msgs) => [...msgs.values()].forEach(deleted)),
 
-    // A message takBot posted for PTN Ninja, under the sender's name
-    record: safely((msg, { discordId, name, avatar }) => {
+    // A message takBot posted for PTN Ninja, under the sender's name, and for
+    // the game given, as the channel may have moved on since it was checked
+    record: safely((msg, { discordId, name, avatar }, gameId) => {
       const text = storedText(msg);
       if (!text) return;
-      create(msg, { text, author: { discordId, name, avatar }, via: "app" });
+      const author = { discordId, name, avatar };
+      create(msg, { text, author, via: "app", gameId });
     }),
 
     // Resolves once nothing is waiting to be written

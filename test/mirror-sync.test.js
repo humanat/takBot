@@ -978,6 +978,31 @@ test("a game taking over a channel marks those before it", async (t) => {
   assert.deepStrictEqual(errors, []);
 });
 
+test("a cancelled game marks nothing, at the event", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  const { mirror, store, errors } = startMirror(t);
+  await mirror.idle();
+  const marked = store.marks.length;
+
+  await end.execute(h.interaction(channel, ann()));
+  emitGameChanged("900", "end", "1643099406110gone");
+  await mirror.idle();
+  assert.strictEqual(store.marks.length, marked);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a cancelled game marks nothing at the start", async (t) => {
+  h.useTempRoot(t);
+  const { channel } = seed();
+  // Its game.json still names it, but its PTN file is gone
+  await end.execute(h.interaction(channel, ann()));
+  const { mirror, store, errors } = startMirror(t);
+  await mirror.idle();
+  assert.deepStrictEqual(store.marks, []);
+  assert.deepStrictEqual(errors, []);
+});
+
 test("the channel's current game is marked, whatever the event named", async (t) => {
   h.useTempRoot(t);
   const { gameId } = seed();
@@ -1026,7 +1051,7 @@ function markingStore() {
     },
     async setNextGame(channelId, nextGameId) {
       for (const [id, discord] of games) {
-        if (id === nextGameId || discord.nextGameId) continue;
+        if (id === nextGameId || discord.nextGameId === nextGameId) continue;
         games.set(id, { ...discord, nextGameId });
       }
     },

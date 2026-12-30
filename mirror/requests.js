@@ -330,7 +330,8 @@ function createHandler({
   }
 
   // Post the message in the thread as its sender, and hand it to the mirror
-  async function say({ discordId, payload }, channel, member, finish) {
+  async function say(request, channel, member, finish) {
+    const { discordId, gameId, payload } = request;
     const reject = (reason) => finish("rejected", { reason });
     if (!chat) return reject(NO_CHAT);
     if (!limits.admitChat(discordId)) return reject(SLOW_DOWN);
@@ -339,14 +340,18 @@ function createHandler({
       const text = payload.text.trim();
       message = await postAs({ client, channel, member, text });
     } catch (err) {
-      report(err);
+      // Discord's error names the URL it failed at, and so the webhook's
+      // token, which mustn't reach the logs
+      const { message, code, status } = err;
+      report(Object.assign(new Error(message), { code, status }));
       return reject(NO_CHAT);
     }
-    chat.record(message, {
+    const author = {
       discordId,
       name: member.displayName,
       avatar: member.displayAvatarURL({ size: 128 }),
-    });
+    };
+    chat.record(message, author, gameId);
     finish("done");
   }
 

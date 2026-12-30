@@ -164,7 +164,8 @@ function openStore(config) {
       });
     },
 
-    // Marks the channel's earlier games with the one that took it over
+    // Points the channel's other games at the one that has it now, in place of
+    // any that didn't last
     async setNextGame(channelId, gameId) {
       const query = db
         .collection(collection)
@@ -173,7 +174,8 @@ function openStore(config) {
         const { docs } = await transaction.get(query);
         docs
           .filter(
-            (game) => game.id !== gameId && !game.get("discord.nextGameId"),
+            (game) =>
+              game.id !== gameId && game.get("discord.nextGameId") !== gameId,
           )
           .forEach(({ ref }) =>
             transaction.update(ref, { "discord.nextGameId": gameId }),
@@ -220,9 +222,22 @@ function openStore(config) {
         .set({ ...profile, updatedAt: new Date() }, { merge: true });
     },
 
-    // Its chat goes first, so that a failure leaves the game to delete again
+    // Its chat and the pointers to it go first, so that a failure leaves the
+    // game to delete again
     async deleteGame(gameId) {
       await deleteAll(chat().where("gameId", "==", gameId));
+      const { FieldValue } = require("firebase-admin/firestore");
+      const query = db
+        .collection(collection)
+        .where("discord.nextGameId", "==", gameId);
+      await db.runTransaction(async (transaction) => {
+        const { docs } = await transaction.get(query);
+        docs.forEach(({ ref }) =>
+          transaction.update(ref, {
+            "discord.nextGameId": FieldValue.delete(),
+          }),
+        );
+      });
       const ref = refs(gameId);
       await db.batch().delete(ref.root).delete(ref.game).commit();
     },

@@ -368,6 +368,36 @@ test("record writes takBot's post under the given author", async (t) => {
   assert.strictEqual(fs.existsSync(chatFile()), false);
 });
 
+test("record files a message under the game it was sent for", async (t) => {
+  const { channel, game, store, chat, drain } = setup(t);
+  await h.play(channel, ["a1", "e5"]);
+  await resign.execute(h.interaction(channel, h.fakeMember("111", "Ann")));
+  // Between the post and the record
+  await rematch.execute(h.interaction(channel, h.fakeMember("111", "Ann")));
+
+  const post = message(channel, "gg", { webhookId: "7" });
+  const author = { discordId: "222", name: "Bob", avatar: null };
+  chat.record(post, author, game.gameId);
+  await drain();
+  const { gameId, plyIndex } = store.docs.get("1000");
+  assert.deepStrictEqual(
+    { gameId, plyIndex },
+    { gameId: game.gameId, plyIndex: 2 },
+  );
+});
+
+test("an edit or deletion in a channel with no game queues nothing", async (t) => {
+  const { channel, store, chat, drain } = setup(t, { seed: null });
+  const first = message(channel, "helo");
+  const second = message(channel, "hello", editedAt(SENT + 5));
+  chat.onUpdate(first, second);
+  chat.onUpdate(first, message(channel, "a1", editedAt(SENT + 5)));
+  chat.onDelete(second);
+  chat.onBulkDelete(new Map([[second.id, second]]));
+  await drain();
+  assert.deepStrictEqual(store.calls, []);
+});
+
 test("600 messages with the store failing leave the newest 500", async (t) => {
   const { channel, store, errors, chat, drain } = setup(t);
   store.failures = 600;

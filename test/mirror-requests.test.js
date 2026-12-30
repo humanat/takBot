@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
+const { inspect } = require("node:util");
 const path = require("path");
 const { PermissionFlagsBits, PermissionsBitField } = require("discord.js");
 const paths = require("../paths");
@@ -946,7 +947,10 @@ function chatSetup(t, { chat } = {}) {
   const world = setup(t, {
     chat:
       chat === undefined
-        ? { record: (msg, author) => recorded.push({ msg, author }) }
+        ? {
+            record: (msg, author, gameId) =>
+              recorded.push({ msg, author, gameId }),
+          }
         : chat,
   });
   const webhook = {
@@ -1009,6 +1013,7 @@ test("a chat message is posted as its sender and recorded", async (t) => {
     {
       msg: { id: "m1" },
       author: { discordId: "111", name: "Ann", avatar: "111.png?128" },
+      gameId: world.game.gameId,
     },
   ]);
   assert.strictEqual(world.channel.sent.length, 0);
@@ -1119,12 +1124,40 @@ test("a sixth chat within 15 seconds is refused", async (t) => {
 
 test("a post that fails is reported, and chat unavailable", async (t) => {
   const world = chatSetup(t);
-  const failure = new Error("Missing Permissions");
+  // As discord.js makes it, naming the webhook and its token
+  const failure = Object.assign(new Error("Missing Permissions"), {
+    code: 50013,
+    status: 403,
+    url: "https://discord.com/api/v10/webhooks/1/sekrit-token",
+    requestBody: { json: { content: "hello" } },
+  });
   world.webhook.send = async () => {
     throw failure;
   };
   await assertNotPosted(world, world.say(), "Chat unavailable");
-  assert.deepStrictEqual(world.errors, [failure]);
+  const [error] = world.errors;
+  assert.strictEqual(world.errors.length, 1);
+  assert.deepStrictEqual(
+    { message: error.message, code: error.code, status: error.status },
+    { message: "Missing Permissions", code: 50013, status: 403 },
+  );
+  assert.ok(!("url" in error));
+  assert.doesNotMatch(inspect(error, { depth: null }), /sekrit-token/);
+});
+
+test("a chat is recorded for its game though a rematch starts", async (t) => {
+  const world = chatSetup(t);
+  await resign.execute(h.interaction(world.channel, ann()));
+  world.webhook.send = async () => {
+    await rematch.execute(h.interaction(world.channel, ann()));
+    return { id: "m1" };
+  };
+  await world.handle(world.say());
+  assert.notStrictEqual(
+    util.getGameData({ channel: world.channel }).gameId,
+    world.game.gameId,
+  );
+  assert.strictEqual(world.recorded[0].gameId, world.game.gameId);
 });
 
 test("a chat is done only once posted", async (t) => {
