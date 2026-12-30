@@ -4,5 +4,6 @@
   "collectionPrefix": "",
   "appUrl": "https://ptn.ninja",
   "requests": true,
+  "chat": true,
   "guilds": { "your-guild-id": { "homeChannelId": "000000000000000000" } }
 }

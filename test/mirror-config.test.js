@@ -41,6 +41,7 @@ test("the optional settings have defaults", (t) => {
     guilds: {},
     appUrl: null,
     requests: true,
+    chat: true,
   });
 });
 
@@ -119,6 +120,7 @@ test("settings of the wrong kind are refused", (t) => {
     ["collectionPrefix", [null, 5, ["a"]]],
     ["guilds", [null, "g1", ["g1"], 5]],
     ["requests", [null, "false", 0, {}]],
+    ["chat", [null, "no", 0, {}]],
   ];
   for (const [key, values] of refused) {
     for (const value of values) {
@@ -172,6 +174,24 @@ test("requests can be turned off", (t) => {
     '{ "projectId": "demo-takbot", "collectionPrefix": "", "requests": false }',
   );
   assert.strictEqual(loadConfig(file).requests, false);
+});
+
+test("chat can be turned off", (t) => {
+  const file = configFile(
+    t,
+    '{ "projectId": "demo-takbot", "collectionPrefix": "", "chat": false }',
+  );
+  assert.strictEqual(loadConfig(file).chat, false);
+});
+
+test("chat that isn't true or false is refused", (t) => {
+  const file = configFile(
+    t,
+    '{ "projectId": "demo-takbot", "collectionPrefix": "", "chat": "no" }',
+  );
+  assert.throws(() => loadConfig(file), {
+    message: "mirror.json: chat must be true or false",
+  });
 });
 
 function withoutEmulator(t) {

@@ -72,8 +72,11 @@ function keepStored(game, stored) {
     if (stored.config?.[key] !== undefined) config[key] = stored.config[key];
   }
   // Written without a channel, it's a game whose channel is gone
-  const discord =
+  let discord =
     game.discord || (stored.discord && { ...stored.discord, exists: false });
+  // takBot's files never say which game took over the channel
+  const nextGameId = stored.discord?.nextGameId;
+  if (discord && nextGameId) discord = { ...discord, nextGameId };
   return { ...game, config, discord: discord || null };
 }
 
@@ -86,10 +89,26 @@ function openStore(config) {
   const profiles = `${config.collectionPrefix || ""}profiles`;
   const requests = () =>
     db.collection(`${config.collectionPrefix || ""}requests`);
+  const chat = () => db.collection(`${config.collectionPrefix || ""}chat`);
 
   function refs(gameId) {
     const game = db.collection(collection).doc(gameId);
     return { game, root: game.collection("branches").doc("root") };
+  }
+
+  // Deletes what the query finds, and counts it. Read and deleted a batch at a
+  // time, as there's little memory to spare.
+  async function deleteAll(query) {
+    const batched = query.select().limit(500);
+    let deleted = 0;
+    for (;;) {
+      const { docs } = await batched.get();
+      if (!docs.length) return deleted;
+      const batch = db.batch();
+      docs.forEach(({ ref }) => batch.delete(ref));
+      await batch.commit();
+      deleted += docs.length;
+    }
   }
 
   return {
@@ -145,6 +164,23 @@ function openStore(config) {
       });
     },
 
+    // Marks the channel's earlier games with the one that took it over
+    async setNextGame(channelId, gameId) {
+      const query = db
+        .collection(collection)
+        .where("discord.channelId", "==", channelId);
+      await db.runTransaction(async (transaction) => {
+        const { docs } = await transaction.get(query);
+        docs
+          .filter(
+            (game) => game.id !== gameId && !game.get("discord.nextGameId"),
+          )
+          .forEach(({ ref }) =>
+            transaction.update(ref, { "discord.nextGameId": gameId }),
+          );
+      });
+    },
+
     // The games stored as unfinished, but for those with no channel
     async ongoingGames() {
       const { docs } = await db
@@ -169,9 +205,37 @@ function openStore(config) {
         .set({ ...profile, updatedAt: new Date() }, { merge: true });
     },
 
+    // Its chat goes first, so that a failure leaves the game to delete again
     async deleteGame(gameId) {
+      await deleteAll(chat().where("gameId", "==", gameId));
       const ref = refs(gameId);
       await db.batch().delete(ref.root).delete(ref.game).commit();
+    },
+
+    async writeChat(id, message) {
+      await chat().doc(id).set(message);
+    },
+
+    // False, with nothing written, for a message that isn't stored
+    async editChat(id, { text, editedAt }) {
+      const ref = chat().doc(id);
+      return db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) return false;
+        transaction.update(ref, { text, editedAt });
+        return true;
+      });
+    },
+
+    async deleteChat(ids) {
+      // A batch holds at most 500
+      for (let start = 0; start < ids.length; start += 500) {
+        const batch = db.batch();
+        ids
+          .slice(start, start + 500)
+          .forEach((id) => batch.delete(chat().doc(id)));
+        await batch.commit();
+      }
     },
 
     // Calls onRequest once for each pending request, as it appears. Returns a
@@ -220,20 +284,7 @@ function openStore(config) {
 
     // Deletes the requests finished before the date, and counts them
     async deleteRequestsBefore(date) {
-      // Read and deleted a batch at a time, as there's little memory to spare
-      const query = requests()
-        .where("handledAt", "<", date)
-        .select()
-        .limit(500);
-      let deleted = 0;
-      for (;;) {
-        const { docs } = await query.get();
-        if (!docs.length) return deleted;
-        const batch = db.batch();
-        docs.forEach(({ ref }) => batch.delete(ref));
-        await batch.commit();
-        deleted += docs.length;
-      }
+      return deleteAll(requests().where("handledAt", "<", date));
     },
 
     // Written by another system, under no prefix

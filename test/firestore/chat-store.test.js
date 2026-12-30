@@ -1,0 +1,157 @@
+const { test, before } = require("node:test");
+const assert = require("node:assert");
+const { openStore } = require("../../mirror/store");
+
+const projectId = "demo-takbot";
+let db;
+
+before(() => {
+  // Without the emulator these would write to a real project
+  assert.ok(
+    process.env.FIRESTORE_EMULATOR_HOST,
+    "run these with npm run test:firestore",
+  );
+  const { initializeApp } = require("firebase-admin/app");
+  const { getFirestore } = require("firebase-admin/firestore");
+  db = getFirestore(initializeApp({ projectId }));
+});
+
+const openTestStore = () => openStore({ projectId, collectionPrefix: "c_" });
+
+const chat = (id) => db.collection("c_chat").doc(id);
+const stored = async (id) => (await chat(id).get()).data();
+
+function message(fields) {
+  return {
+    gameId: "g1",
+    channelId: "900",
+    discordId: "710000000000000001",
+    name: "Alice",
+    avatar: null,
+    text: "hello",
+    createdAt: new Date("2026-01-02T03:04:05.678Z"),
+    editedAt: null,
+    plyIndex: 2,
+    via: "discord",
+    ...fields,
+  };
+}
+
+function documents(discord) {
+  return {
+    game: { source: "takbot", state: { hasEnded: true }, discord },
+    root: { parent: null, plies: [] },
+  };
+}
+
+const inChannel = (channelId, fields) =>
+  documents({ channelId, guildId: "800", exists: true, ...fields });
+
+const discordOf = async (gameId) =>
+  (await db.collection("c_gamesPublic").doc(gameId).get()).get("discord");
+
+test("writeChat stores the message under its id", async () => {
+  await openTestStore().writeChat("written", message());
+
+  const data = await stored("written");
+  assert.deepStrictEqual(
+    { ...data, createdAt: data.createdAt.toDate() },
+    message(),
+  );
+});
+
+test("editChat changes the text and when it was edited", async () => {
+  const store = openTestStore();
+  await store.writeChat("edited", message());
+
+  const editedAt = new Date("2026-01-02T04:00:00.000Z");
+  assert.strictEqual(
+    await store.editChat("edited", { text: "hi", editedAt }),
+    true,
+  );
+
+  const data = await stored("edited");
+  assert.strictEqual(data.text, "hi");
+  assert.deepStrictEqual(data.editedAt.toDate(), editedAt);
+  assert.strictEqual(data.name, "Alice");
+});
+
+test("editChat creates nothing for a message it hasn't stored", async () => {
+  const edit = { text: "hi", editedAt: new Date() };
+  assert.strictEqual(await openTestStore().editChat("unknown", edit), false);
+  assert.strictEqual((await chat("unknown").get()).exists, false);
+});
+
+test("deleteChat deletes those named, stored or not", async () => {
+  const store = openTestStore();
+  await store.writeChat("deleted", message());
+  await store.writeChat("spared", message());
+
+  await store.deleteChat(["deleted", "never-stored"]);
+  await store.deleteChat([]);
+
+  assert.strictEqual((await chat("deleted").get()).exists, false);
+  assert.strictEqual((await chat("spared").get()).exists, true);
+});
+
+test("setNextGame marks the channel's earlier games, once", async () => {
+  const store = openTestStore();
+  await store.writeGame("next-earlier", inChannel("901"));
+  await store.writeGame(
+    "next-marked",
+    inChannel("901", { nextGameId: "next-before" }),
+  );
+  await store.writeGame("next-new", inChannel("901"));
+  await store.writeGame("next-elsewhere", inChannel("902"));
+
+  await store.setNextGame("901", "next-new");
+
+  assert.strictEqual((await discordOf("next-earlier")).nextGameId, "next-new");
+  assert.strictEqual(
+    (await discordOf("next-marked")).nextGameId,
+    "next-before",
+  );
+  assert.ok(!("nextGameId" in (await discordOf("next-new"))));
+  assert.ok(!("nextGameId" in (await discordOf("next-elsewhere"))));
+});
+
+test("a game written again keeps which came next", async () => {
+  const store = openTestStore();
+  await store.writeGame(
+    "kept-next",
+    inChannel("903", { nextGameId: "after-it" }),
+  );
+
+  await store.writeGameKeepingPlayers("kept-next", inChannel("903"));
+  assert.strictEqual((await discordOf("kept-next")).nextGameId, "after-it");
+
+  await store.writeGameKeepingPlayers("kept-next", documents(null));
+  const discord = await discordOf("kept-next");
+  assert.strictEqual(discord.nextGameId, "after-it");
+  assert.strictEqual(discord.exists, false);
+});
+
+test("deleteGame deletes that game's chat and no other's", async () => {
+  const store = openTestStore();
+  await store.writeGame("chatty", inChannel("904"));
+  // More than one batch can delete
+  const ids = Array.from({ length: 501 }, (_, i) => `chatty-${i}`);
+  for (let start = 0; start < ids.length; start += 500) {
+    const batch = db.batch();
+    for (const id of ids.slice(start, start + 500)) {
+      batch.set(chat(id), message({ gameId: "chatty" }));
+    }
+    await batch.commit();
+  }
+  await store.writeChat("quiet", message({ gameId: "other" }));
+
+  await store.deleteGame("chatty");
+
+  const left = await db
+    .collection("c_chat")
+    .where("gameId", "==", "chatty")
+    .get();
+  assert.strictEqual(left.size, 0);
+  assert.strictEqual((await chat("quiet").get()).exists, true);
+  assert.strictEqual(await discordOf("chatty"), undefined);
+});
