@@ -12,6 +12,8 @@ function createRemoteMessage({ channel, member }) {
     user: member.user,
     rejection: null,
     result: {},
+    // Set by a new game, whether or not it then fails
+    madeThread: false,
   };
 }
 

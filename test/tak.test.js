@@ -8,6 +8,7 @@ const h = require("./helpers");
 
 const tak = require("../commands/tak");
 const resign = require("../commands/resign");
+const { createRemoteMessage } = require("../remote");
 
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
@@ -242,4 +243,84 @@ test("each highlight is saved as the board draws it, and carries over", () => {
     images.add(canvas.toDataURL());
   }
   assert.strictEqual(images.size, 4);
+});
+
+const ptnFiles = () => {
+  const dir = path.join(paths.getRoot(), "ptn");
+  return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+};
+// The parser takes no 9, so a 9x9 row is written in two parts
+const emptyTps = (size) => {
+  const row = size > 8 ? `x8,x${size > 9 ? size - 8 : ""}` : `x${size}`;
+  return `${Array(size).fill(row).join("/")} 1 1`;
+};
+// From Discord and from PTN Ninja, with how each is told of a refusal
+const callers = {
+  "/tak": async (channel, params) => {
+    const ix = slash(channel, params);
+    await tak.execute(ix, client);
+    return ix.replies.map(({ content }) => content)[0];
+  },
+  "a remote start": async (channel, params) => {
+    const msg = createRemoteMessage({ channel, member: ann() });
+    await tak.startGame(msg, bob(), params);
+    return msg.rejection;
+  },
+};
+
+for (const [who, start] of Object.entries(callers)) {
+  for (const size of [2, 9]) {
+    test(`${who} with a ${size}x${size} TPS is refused before any thread`, async (t) => {
+      h.useTempRoot(t);
+      const home = h.fakeChannel("500", "tak-challenges");
+      assert.strictEqual(
+        await start(home, { tps: emptyTps(size) }),
+        "Invalid board size.",
+      );
+      assert.strictEqual(home.createdThreads.length, 0);
+      assert.deepStrictEqual(ptnFiles(), []);
+    });
+  }
+
+  for (const size of [3, 8]) {
+    test(`${who} starts a game from a ${size}x${size} TPS`, async (t) => {
+      h.useTempRoot(t);
+      const home = h.fakeChannel("500", "tak-challenges");
+      await start(home, { tps: emptyTps(size) });
+      const game = util.getGameData({ channel: home.createdThreads[0] });
+      assert.strictEqual(game.size, size);
+    });
+  }
+
+  test(`${who} whose board can't be drawn makes no thread`, async (t) => {
+    h.useTempRoot(t);
+    t.mock.method(console, "error", () => {});
+    const home = h.fakeChannel("500", "tak-challenges");
+    const meta = path.join(paths.channelDir(home.id), "meta");
+    fs.mkdirSync(meta, { recursive: true });
+    fs.writeFileSync(path.join(meta, "theme"), "no-such-theme");
+    assert.strictEqual(
+      await start(home, {}),
+      "Something went wrong when I tried to draw the board.",
+    );
+    assert.strictEqual(home.createdThreads.length, 0);
+    assert.deepStrictEqual(ptnFiles(), []);
+  });
+}
+
+test("a remote start says when it has made a thread, though it fails", async (t) => {
+  h.useTempRoot(t);
+  t.mock.method(console, "error", () => {});
+  const home = h.fakeChannel("500", "tak-challenges");
+  home.threads.create = async () => {
+    const thread = h.fakeChannel("501");
+    thread.members.add = async () => {
+      throw new Error("no members");
+    };
+    return thread;
+  };
+  const msg = createRemoteMessage({ channel: home, member: ann() });
+  await tak.startGame(msg, bob());
+  assert.strictEqual(msg.rejection, "I wasn't able to create a new channel.");
+  assert.strictEqual(msg.madeThread, true);
 });

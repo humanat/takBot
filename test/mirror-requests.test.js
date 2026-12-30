@@ -897,3 +897,41 @@ for (const [what, reason, arrange] of [
     assert.deepStrictEqual(world.errors, [failure]);
   });
 }
+
+test("a new game that fails after its thread is made starts the 30 seconds", async (t) => {
+  const world = setup(t);
+  t.mock.method(console, "error", () => {});
+  const { create } = world.home.threads;
+  world.home.threads.create = (options) => {
+    const thread = create(options);
+    thread.members.add = async () => {
+      throw new Error("no members");
+    };
+    return thread;
+  };
+  await world.handle(newGame(world));
+  await world.handle(newGame(world));
+  assert.deepStrictEqual(outcomes(world), {
+    r1: "I wasn't able to create a new channel.",
+    r2: TOO_FAST,
+  });
+  assert.strictEqual(world.home.createdThreads.length, 1);
+  world.clock.time += 30_000;
+  await world.handle(newGame(world));
+  assert.strictEqual(world.home.createdThreads.length, 2);
+});
+
+test("a new game refused before any thread doesn't start the 30 seconds", async (t) => {
+  const world = setup(t);
+  await world.handle(
+    world.request("newGame", { opponentId: "222", tps: "x2/x2 1 1" }),
+  );
+  await world.handle(world.request("newGame", { opponentId: "222", komi: 9 }));
+  await world.handle(newGame(world));
+  assert.deepStrictEqual(outcomes(world), {
+    r1: "Invalid board size.",
+    r2: "Invalid komi.",
+    r3: "done",
+  });
+  assert.strictEqual(world.home.createdThreads.length, 1);
+});

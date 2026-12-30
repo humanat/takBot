@@ -179,13 +179,13 @@ function createLimits(now) {
       inFlight.set(discordId, count + 1);
       if (isNewGame) starting.add(discordId);
       return {
-        release(status) {
+        release(isStarted) {
           const left = inFlight.get(discordId) - 1;
           if (left) inFlight.set(discordId, left);
           else inFlight.delete(discordId);
           if (!isNewGame) return;
           starting.delete(discordId);
-          if (status === "done") started.set(discordId, now());
+          if (isStarted) started.set(discordId, now());
         },
       };
     },
@@ -278,7 +278,9 @@ function createHandler({
           m.rejection = FAILED;
         }
       }, msg);
-      if (!ok) return finish("rejected", { reason: error });
+      if (!ok) {
+        return finish("rejected", { reason: error }, msg.madeThread);
+      }
       return finish("done", {
         ...(gameId && { result: { gameId, channelId } }),
       });
@@ -367,10 +369,11 @@ function createHandler({
     const finished = new Promise((resolve) => {
       settle = resolve;
     });
-    function finish(status, outcome) {
+    // A new game counts as started once it has a thread, however it then ends
+    function finish(status, outcome, madeThread) {
       if (isFinished) return;
       isFinished = true;
-      release?.(status);
+      release?.(status === "done" || madeThread);
       settle(
         store.finishRequest(request.id, { status, ...outcome }).catch(report),
       );

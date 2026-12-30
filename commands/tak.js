@@ -316,6 +316,9 @@ async function startGame(msg, opponent, params = {}) {
       return sendMessage(msg, tpsParsed.error, true);
     }
     size = tpsParsed.size;
+    if (size < 3 || size > 8) {
+      return sendMessage(msg, "Invalid board size.", true);
+    }
   } else {
     // Size
     size = params.size || 6;
@@ -393,6 +396,32 @@ async function startGame(msg, opponent, params = {}) {
     gameData.turnMarker = String(tpsParsed.player);
   }
 
+  // The piece counts go in before the file's header is written
+  if (caps != null) gameData.caps = caps;
+  if (flats != null) gameData.flats = flats;
+  if (caps1 != null) gameData.caps1 = caps1;
+  if (flats1 != null) gameData.flats1 = flats1;
+  if (caps2 != null) gameData.caps2 = caps2;
+  if (flats2 != null) gameData.flats2 = flats2;
+
+  Object.assign(gameData, boardPrefs);
+  if (params.scratchboard === false) gameData.scratchboard = false;
+  if (params.blind) gameData.blind = true;
+
+  // Drawn before any thread is made, so that a position that can't be drawn
+  // leaves none behind
+  let canvas;
+  try {
+    canvas = drawBoard({ ...gameData, tps }, theme);
+  } catch (err) {
+    console.error(err);
+    return sendMessage(
+      msg,
+      "Something went wrong when I tried to draw the board.",
+      true,
+    );
+  }
+
   let destination = msg;
   let channelName = `${gameData.player1}-🆚-${gameData.player2}`;
   if (!isGameChannel(msg)) {
@@ -401,6 +430,7 @@ async function startGame(msg, opponent, params = {}) {
       let channel = await msg.channel.threads.create({
         name: channelName,
       });
+      if (msg.isRemote) msg.madeThread = true;
       destination = { channel };
       const { content, ...options } = remotePost(
         msg,
@@ -420,31 +450,8 @@ async function startGame(msg, opponent, params = {}) {
     msg.channel.setName(channelName);
   }
 
-  // Only now, so a thread that couldn't be made leaves no file behind. The
-  // piece counts go in first, for the file's header.
-  if (caps != null) gameData.caps = caps;
-  if (flats != null) gameData.flats = flats;
-  if (caps1 != null) gameData.caps1 = caps1;
-  if (flats1 != null) gameData.flats1 = flats1;
-  if (caps2 != null) gameData.caps2 = caps2;
-  if (flats2 != null) gameData.flats2 = flats2;
+  // Only now, so a thread that couldn't be made leaves no file behind
   gameData.gameId = createPtnFile(gameData);
-
-  Object.assign(gameData, boardPrefs);
-  if (params.scratchboard === false) gameData.scratchboard = false;
-  if (params.blind) gameData.blind = true;
-
-  let canvas;
-  try {
-    canvas = drawBoard({ ...gameData, tps }, theme);
-  } catch (err) {
-    console.error(err);
-    return sendMessage(
-      msg,
-      "Something went wrong when I tried to draw the board.",
-      true,
-    );
-  }
 
   saveGameData(destination, { tps: canvas.id, gameData });
   if (params.theme) {
