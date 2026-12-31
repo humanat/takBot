@@ -75,22 +75,23 @@ test("/tak with color 2 puts the starter second, and takes piece counts and togg
   assert.strictEqual(game.hlPieces, true);
 });
 
+const BAD_OPTIONS = [
+  [{ size: 9 }, "Invalid board size."],
+  [{ komi: 5 }, "Invalid komi."],
+  [{ opening: "x" }, "Invalid opening."],
+  [{ theme: "{not json" }, "Invalid theme"],
+  [{ opponent: null }, "Invalid opponent"],
+  [
+    { opponent: { id: "999", displayName: "takBot" } },
+    "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!",
+  ],
+];
+
 test("/tak refuses bad options with a private reply", async (t) => {
   h.useTempRoot(t);
   // parseTheme logs the JSON error of the bad theme
   t.mock.method(console, "log", () => {});
-  const cases = [
-    [{ size: 9 }, "Invalid board size."],
-    [{ komi: 5 }, "Invalid komi."],
-    [{ opening: "x" }, "Invalid opening."],
-    [{ theme: "{not json" }, "Invalid theme"],
-    [{ opponent: null }, "Invalid opponent"],
-    [
-      { opponent: { id: "999", displayName: "takBot" } },
-      "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!",
-    ],
-  ];
-  for (const [values, reply] of cases) {
+  for (const [values, reply] of BAD_OPTIONS) {
     const home = h.fakeChannel("500", "tak-challenges");
     const ix = slash(home, values);
     await tak.execute(ix, client);
@@ -98,6 +99,114 @@ test("/tak refuses bad options with a private reply", async (t) => {
     assert.strictEqual(home.createdThreads.length, 0);
   }
   assert.deepStrictEqual(fs.readdirSync(path.join(paths.getRoot(), "ptn")), []);
+});
+
+test("prepareGame gives each bad option the reply /tak gives", (t) => {
+  h.useTempRoot(t);
+  t.mock.method(console, "log", () => {});
+  for (const [{ opponent, ...params }, reply] of BAD_OPTIONS) {
+    const out = tak.prepareGame({
+      starter: { id: "111", displayName: "Ann" },
+      // Discord says of takBot that it is a bot
+      opponent:
+        opponent === undefined
+          ? { id: "222", displayName: "Bob" }
+          : opponent && { ...opponent, bot: true },
+      params,
+      previous: null,
+    });
+    assert.deepStrictEqual(out, { error: reply });
+  }
+});
+
+test("prepareGame writes and posts nothing", (t) => {
+  h.useTempRoot(t);
+  const out = tak.prepareGame({
+    starter: { id: "111", displayName: "Ann" },
+    opponent: { id: "222", displayName: "Bob" },
+    params: { color: "white", size: 5, theme: "classic" },
+    previous: null,
+  });
+  assert.strictEqual(out.gameData.player1Id, "111");
+  assert.strictEqual(out.gameData.player2, "Bob");
+  assert.strictEqual(out.gameData.gameId, undefined);
+  assert.ok(out.canvas);
+  assert.ok(out.theme);
+  assert.deepStrictEqual(fs.readdirSync(path.join(paths.getRoot(), "ptn")), []);
+  assert.deepStrictEqual(
+    fs.readdirSync(path.join(paths.getRoot(), "data")),
+    [],
+  );
+});
+
+test("prepareGame draws with the channel's theme when none is asked for", (t) => {
+  h.useTempRoot(t);
+  t.mock.method(console, "error", () => {});
+  const given = {
+    starter: { id: "111", displayName: "Ann" },
+    opponent: { id: "222", displayName: "Bob" },
+    params: {},
+    previous: null,
+  };
+  assert.strictEqual(tak.prepareGame(given).theme, "discord");
+  assert.deepStrictEqual(
+    tak.prepareGame({ ...given, channelTheme: "no-such-theme" }),
+    { error: "Something went wrong when I tried to draw the board." },
+  );
+});
+
+test("gameSummary lists only what isn't default", () => {
+  const cases = [
+    [{}, "6x6"],
+    [
+      { size: 5, komi: 2, color: "black", scratchboard: false },
+      "5x5, komi 2, black, no scratch board",
+    ],
+    [
+      { flats1: 21, caps1: 1, flats2: 30, caps2: 2 },
+      "6x6, white 21/1, black 30/2",
+    ],
+    [
+      {
+        size: 6,
+        komi: 0,
+        opening: "swap",
+        flats: 30,
+        caps: 1,
+        inactiveInterval: 864e5,
+        scratchboard: true,
+        blind: false,
+        theme: "classic",
+        highlight: "none",
+      },
+      "6x6",
+    ],
+    [
+      {
+        size: 5,
+        komi: -1.5,
+        color: "white",
+        opening: "double black stack",
+        tps: "x5/x5/x5/x5/x5 1 1",
+        flats: 25,
+        inactiveInterval: 1728e5,
+        blind: true,
+      },
+      "5x5, komi -1.5, white, double black stack, custom position, 25 flats, 1 cap, reminder every 2 days, blind",
+    ],
+    // The position, not the size option, says how big the board is
+    [{ tps: "x3/x3/x3 1 1" }, "3x3, custom position"],
+    [{ caps: 2 }, "6x6, 30 flats, 2 caps"],
+    [
+      { flats1: 20, flats2: 20, inactiveInterval: 2592e5 },
+      "6x6, 20 flats, 1 cap, reminder every 3 days",
+    ],
+    [{ inactiveInterval: 6048e5 }, "6x6, reminder every week"],
+    [{ inactiveInterval: -1 }, "6x6, no reminders"],
+  ];
+  for (const [params, summary] of cases) {
+    assert.strictEqual(util.gameSummary(params), summary);
+  }
 });
 
 test("/tak is refused while a game is in progress", async (t) => {

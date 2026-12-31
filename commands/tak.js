@@ -63,6 +63,12 @@ const PARAM_CHECKS = [
   ["blind", "blind", isBool],
 ];
 
+// The refusal of who is to be played, if any
+function opponentFault(opponent, isBot) {
+  if (!opponent) return "Invalid opponent";
+  if (isBot) return BOT_OPPONENT_MESSAGE;
+}
+
 // The name of the first invalid option in params, if any
 function invalidOption(params) {
   const komi = params.komi;
@@ -273,28 +279,25 @@ module.exports = {
       blind: options.getBoolean("blind"),
     });
   },
+  prepareGame,
   startGame,
 };
 
-// Begin a game between the one who sent msg (a slash command or a remote
-// message) and the opponent, from plain parameters. Absent parameters are
-// the ones not given.
-async function startGame(msg, opponent, params = {}) {
-  // For remote callers: execute checks these first, to keep its reply order.
-  // (Only a remote start refuses any bot: Discord users may challenge other
-  // bots, and execute alone knows takBot's own id.)
-  if (!opponent) {
-    return sendMessage(msg, "Invalid opponent", true);
-  } else if (
-    msg.isRemote &&
-    (opponent.user ? opponent.user.bot : opponent.bot)
-  ) {
-    return sendMessage(msg, BOT_OPPONENT_MESSAGE, true);
-  }
-  // For remote callers: execute checks first, to keep its reply order.
-  if (isGameOngoing(msg)) {
-    return sendMessage(msg, "There's a game in progress!", true);
-  }
+// Check a game's options and make all that starting it needs, writing and
+// posting nothing, so that they can be checked long before it's started.
+// starter and opponent are { id, displayName }; previous is the data of the
+// channel's last game, if it had one, and channelTheme is the theme the
+// channel is drawn in. Returns { error } with the reply to give, or
+// { gameData, canvas, theme }.
+function prepareGame({
+  starter,
+  opponent,
+  params,
+  previous,
+  channelTheme = "discord",
+}) {
+  const fault = opponentFault(opponent, opponent?.bot);
+  if (fault) return { error: fault };
 
   let player1;
   let displayName1;
@@ -303,51 +306,51 @@ async function startGame(msg, opponent, params = {}) {
   let thisPlayer =
     { white: 1, black: 2 }[params.color] || 1 + Math.round(Math.random());
   if (thisPlayer == 1) {
-    player1 = msg.member;
-    displayName1 = msg.member.displayName;
+    player1 = starter;
+    displayName1 = starter.displayName;
     player2 = opponent;
     displayName2 = opponent.displayName;
   } else {
     player1 = opponent;
     displayName1 = opponent.displayName;
-    player2 = msg.member;
-    displayName2 = msg.member.displayName;
+    player2 = starter;
+    displayName2 = starter.displayName;
   }
 
   let tps = params.tps;
   let tpsParsed;
   let size;
   if (tps != null && typeof tps !== "string") {
-    return sendMessage(msg, "Invalid TPS notation", true);
+    return { error: "Invalid TPS notation" };
   }
   if (tps) {
     // TPS
     // parseTPS writes out every empty square counted, so a long count would
     // hang it. No row has ten.
     if (tps.length > MAX_TPS_LENGTH || /x\d{2,}/i.test(tps)) {
-      return sendMessage(msg, "Invalid TPS notation", true);
+      return { error: "Invalid TPS notation" };
     }
     tpsParsed = parseTPS(tps);
     if (tpsParsed.error) {
-      return sendMessage(msg, tpsParsed.error, true);
+      return { error: tpsParsed.error };
     }
     size = tpsParsed.size;
     if (size < 3 || size > 8) {
-      return sendMessage(msg, "Invalid board size.", true);
+      return { error: "Invalid board size." };
     }
   } else {
     // Size
     size = params.size || 6;
     tps = size;
     if (!isInt(size) || size < 3 || size > 8) {
-      return sendMessage(msg, "Invalid board size.", true);
+      return { error: "Invalid board size." };
     }
   }
 
   // Komi
   let komi = params.komi || 0;
   if (komi < -4.5 || komi > 4.5) {
-    return sendMessage(msg, "Invalid komi.", true);
+    return { error: "Invalid komi." };
   }
 
   // Opening
@@ -358,12 +361,12 @@ async function startGame(msg, opponent, params = {}) {
     opening != "no-edge swap" &&
     opening != "double black stack"
   ) {
-    return sendMessage(msg, "Invalid opening.", true);
+    return { error: "Invalid opening." };
   }
 
   const invalid = invalidOption(params);
   if (invalid) {
-    return sendMessage(msg, `Invalid ${invalid}.`, true);
+    return { error: `Invalid ${invalid}.` };
   }
 
   // Piece counts
@@ -378,10 +381,10 @@ async function startGame(msg, opponent, params = {}) {
     try {
       theme = parseTheme(theme);
     } catch (err) {
-      return sendMessage(msg, "Invalid theme", true);
+      return { error: "Invalid theme" };
     }
   } else {
-    theme = getTheme(msg);
+    theme = channelTheme;
   }
 
   // Board preferences, remembered from the channel's previous game
@@ -392,7 +395,7 @@ async function startGame(msg, opponent, params = {}) {
       showRoads: params.showRoads,
       highlight: params.highlight,
     },
-    isGameChannel(msg) ? getGameData(msg) : null,
+    previous,
   );
 
   // Create game data
@@ -431,11 +434,46 @@ async function startGame(msg, opponent, params = {}) {
     canvas = drawBoard({ ...gameData, tps }, theme);
   } catch (err) {
     console.error(err);
-    return sendMessage(
-      msg,
-      "Something went wrong when I tried to draw the board.",
-      true,
-    );
+    return { error: "Something went wrong when I tried to draw the board." };
+  }
+
+  return { gameData, canvas, theme };
+}
+
+// Begin a game between the one who sent msg (a slash command or a remote
+// message) and the opponent, from plain parameters. Absent parameters are
+// the ones not given. A remote message's posts say `did`, and the first board
+// may ping the ids in alsoPing besides whoever moves first.
+async function startGame(
+  msg,
+  opponent,
+  params = {},
+  { did = started(), alsoPing = [] } = {},
+) {
+  // For remote callers: execute checks these first, to keep its reply order.
+  // (Only a remote start refuses any bot: Discord users may challenge other
+  // bots, and execute alone knows takBot's own id.)
+  const fault = opponentFault(
+    opponent,
+    msg.isRemote && (opponent?.user ? opponent.user.bot : opponent?.bot),
+  );
+  if (fault) {
+    return sendMessage(msg, fault, true);
+  }
+  // For remote callers: execute checks first, to keep its reply order.
+  if (isGameOngoing(msg)) {
+    return sendMessage(msg, "There's a game in progress!", true);
+  }
+
+  const { error, gameData, canvas, theme } = prepareGame({
+    starter: { id: msg.member.id, displayName: msg.member.displayName },
+    opponent: { id: opponent.id, displayName: opponent.displayName },
+    params,
+    previous: isGameChannel(msg) ? getGameData(msg) : null,
+    channelTheme: getTheme(msg),
+  });
+  if (error) {
+    return sendMessage(msg, error, true);
   }
 
   let destination = msg;
@@ -452,11 +490,11 @@ async function startGame(msg, opponent, params = {}) {
         msg,
         `<#${channel.id}>`,
         null,
-        started(),
+        did,
       );
       await sendMessage(msg, content, false, options);
-      await channel.members.add(player1.id);
-      await channel.members.add(player2.id);
+      await channel.members.add(gameData.player1Id);
+      await channel.members.add(gameData.player2Id);
     } catch (err) {
       console.error(err);
       return sendMessage(msg, "I wasn't able to create a new channel.", true);
@@ -489,7 +527,8 @@ async function startGame(msg, opponent, params = {}) {
     msg,
     message,
     gameData[`player${canvas.player}Id`],
-    started(),
+    did,
+    alsoPing,
   );
   sendPngToDiscord(destination, canvas, content, options);
 

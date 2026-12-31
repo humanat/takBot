@@ -227,3 +227,44 @@ test("a size that isn't whole, or a TPS that isn't text, is a rejection", async 
   }
   assert.deepStrictEqual(fs.readdirSync(path.join(paths.getRoot(), "ptn")), []);
 });
+
+test("a remote start can say what happened and ping the poster", async (t) => {
+  h.useTempRoot(t);
+  const home = h.fakeChannel("500", "tak-challenges");
+  const msg = createRemoteMessage({
+    channel: home,
+    member: h.fakeMember("1", "Ann"),
+  });
+  await startGame(
+    msg,
+    bob(),
+    { color: "black" },
+    { did: "was joined by Bob.", alsoPing: ["1"] },
+  );
+  const thread = home.createdThreads[0];
+  const post = thread.sent[0];
+  assert.strictEqual(
+    post.content,
+    `<@1> was joined by Bob. ${firstPost("222")}`,
+  );
+  assert.deepStrictEqual(post.allowedMentions, { users: ["1", "222"] });
+  // The pointer to the thread pings nobody, so names the poster plainly
+  assert.strictEqual(
+    home.sent[0].content,
+    `Ann was joined by Bob. <#${thread.id}>`,
+  );
+  assert.deepStrictEqual(home.sent[0].allowedMentions, { users: [] });
+});
+
+test("a remote post pings each id once, the author only when asked", () => {
+  const msg = createRemoteMessage({
+    channel: h.fakeChannel("500"),
+    member: h.fakeMember("1", "Ann"),
+  });
+  const users = (next, alsoPing) =>
+    util.remotePost(msg, "text", next, null, alsoPing).allowedMentions.users;
+  assert.deepStrictEqual(users("1"), []);
+  assert.deepStrictEqual(users("1", ["1"]), ["1"]);
+  assert.deepStrictEqual(users("2", ["2"]), ["2"]);
+  assert.deepStrictEqual(users(null, ["1", "1"]), ["1"]);
+});

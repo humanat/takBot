@@ -183,6 +183,22 @@ let liveLinkFor = null;
 // The app's address, while a mirror with one is running
 let appUrl = null;
 
+// The pieces each player has by board size, as TPS-Ninja counts them
+const PIECE_COUNTS = {
+  3: [10, 0],
+  4: [15, 0],
+  5: [21, 1],
+  6: [30, 1],
+  7: [40, 2],
+  8: [50, 2],
+};
+const REMINDER_SUMMARIES = {
+  [-1]: "no reminders",
+  1728e5: "reminder every 2 days",
+  2592e5: "reminder every 3 days",
+  6048e5: "reminder every week",
+};
+
 // Exported functions
 
 module.exports = {
@@ -236,20 +252,53 @@ module.exports = {
 
   // A remote action has no Discord message of its own to say who took it, so
   // its post says so, by plain name: a mention would look like a ping, and
-  // bold shows as asterisks in a desktop notification. It pings only whoever's turn it becomes: nobody when there is no
-  // next player, or when it's the turn of whoever acted (an undo, or a game
-  // against oneself). Other posts are left as they are.
-  remotePost(msg, text, nextPlayerId, did) {
+  // bold shows as asterisks in a desktop notification. It pings only whoever's
+  // turn it becomes: nobody when there is no next player, or when it's the
+  // turn of whoever acted (an undo, or a game against oneself). The ids in
+  // alsoPing are pinged too, and an actor among them is mentioned, as they
+  // did nothing just now. Other posts are left as they are.
+  remotePost(msg, text, nextPlayerId, did, alsoPing = []) {
     if (!msg.isRemote) return { content: text };
-    const name = module.exports.actorName(msg);
+    const name = alsoPing.includes(msg.author.id)
+      ? `<@${msg.author.id}>`
+      : module.exports.actorName(msg);
+    const users = new Set(alsoPing);
+    if (nextPlayerId && nextPlayerId !== msg.author.id) users.add(nextPlayerId);
     return {
       // A move needs no telling: the post reads as one typed in Discord does
       content: did ? `${name} ${did} ${text}` : text,
-      allowedMentions: {
-        users:
-          nextPlayerId && nextPlayerId !== msg.author.id ? [nextPlayerId] : [],
-      },
+      allowedMentions: { users: [...users] },
     };
+  },
+
+  // A game's options in one line: the board size, then whatever differs from
+  // the defaults
+  gameSummary(params) {
+    const { tps, komi, color, opening, inactiveInterval } = params;
+    const size = (tps && parseTPS(tps).size) || params.size || 6;
+    const parts = [`${size}x${size}`];
+    if (komi) parts.push(`komi ${komi}`);
+    if (color) parts.push(color);
+    if (opening && opening !== "swap") parts.push(opening);
+    if (tps) parts.push("custom position");
+
+    const standard = PIECE_COUNTS[size];
+    const [white, black] = [1, 2].map((player) => [
+      params[`flats${player}`] ?? params.flats ?? standard[0],
+      params[`caps${player}`] ?? params.caps ?? standard[1],
+    ]);
+    if (white.join() !== black.join()) {
+      parts.push(`white ${white.join("/")}`, `black ${black.join("/")}`);
+    } else if (white.join() !== standard.join()) {
+      const [flats, caps] = white;
+      parts.push(`${flats} flats`, `${caps} ${caps === 1 ? "cap" : "caps"}`);
+    }
+
+    const reminder = REMINDER_SUMMARIES[inactiveInterval];
+    if (reminder) parts.push(reminder);
+    if (params.scratchboard === false) parts.push("no scratch board");
+    if (params.blind) parts.push("blind");
+    return parts.join(", ");
   },
 
   async handleMove(msg, raw) {
