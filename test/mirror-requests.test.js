@@ -1301,7 +1301,12 @@ for (const [what, payload] of [
     const [seek] = seeks.all();
     assert.deepStrictEqual(answered, {
       status: "done",
-      result: { seekId: seek.id, channelId: HOME, messageId: seek.messageId },
+      result: {
+        seekId: seek.id,
+        channelId: HOME,
+        messageId: seek.messageId,
+        listed: true,
+      },
     });
     assert.strictEqual(seek.posterId, "111");
     assert.deepStrictEqual(seek.params, { size: 5, komi: 2 });
@@ -2011,4 +2016,14 @@ test("a move's uncached thread parent is fetched to tell permissions", async (t)
   assert.deepStrictEqual(await send(world, "move", movePayload), {
     status: "done",
   });
+});
+
+test("a seek posted where not everyone can see is answered as unlisted", async (t) => {
+  const world = setup(t);
+  const { permissionsFor } = world.home;
+  // The @everyone role has its guild's id
+  world.home.permissionsFor = (who) =>
+    who === GUILD ? new PermissionsBitField() : permissionsFor(who);
+  const { result } = await send(world, "newGame", { size: 5 });
+  assert.strictEqual(result.listed, false);
 });

@@ -449,8 +449,9 @@ function createHandler({
     if (error) return finish("rejected", { reason }, madeThread);
     let result;
     if (seek) {
-      const { channelId, messageId } = seek;
-      result = { seekId: seek.id, channelId, messageId };
+      const { channelId, messageId, isPublic: listed } = seek;
+      // An unlisted seek isn't mirrored, so only this tells PTN Ninja of it
+      result = { seekId: seek.id, channelId, messageId, listed };
     } else if (gameId) {
       result = { gameId, channelId: outcome.channelId };
     }

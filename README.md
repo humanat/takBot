@@ -80,7 +80,7 @@ So a timed-out member can do only two things by request: resign, which any playe
 
 Three requests are about open games:
 
-- `newGame` with no opponent posts one in the server's `homeChannelId` channel. Its result is `seekId`, `channelId` and `messageId`.
+- `newGame` with no opponent posts one in the server's `homeChannelId` channel. Its result is `seekId`, `channelId`, `messageId` and `listed`: whether everyone can view that channel. For a game posted this way to be listed in PTN Ninja, the home channel must be a regular text channel everyone can view.
 - `joinSeek` (`seekId`) starts its game. Its result is `gameId` and `channelId`.
 - `cancelSeek` (`seekId`) withdraws it, for whoever posted it.
 
