@@ -647,6 +647,9 @@ const TAKEN = {
   content: "That game was already taken or is gone.",
   ephemeral: true,
 };
+// What a press on a forgotten seek does to its message
+const STRIPPED = ["editReply", { components: [] }];
+const STARTING = { content: "That game is being started.", ephemeral: true };
 
 test("Join is acknowledged before the game starts", async (t) => {
   const world = setup(t);
@@ -673,6 +676,7 @@ test("a Join that's too late is told so privately", async (t) => {
   const posted = [home.sent.length, thread.sent.length];
   assert.deepStrictEqual(await press(world, seek, "join", cy()), [
     ["deferUpdate"],
+    STRIPPED,
     ["followUp", TAKEN],
   ]);
   assert.deepStrictEqual([home.sent.length, thread.sent.length], posted);
@@ -711,6 +715,7 @@ test("Cancel by the poster closes the seek and only acknowledges", async (t) => 
   assert.deepStrictEqual(seeks.all(), []);
   assert.deepStrictEqual(await press(world, seek, "cancel", alice()), [
     ["deferUpdate"],
+    STRIPPED,
     ["followUp", TAKEN],
   ]);
 });
@@ -761,7 +766,11 @@ test("a Join while the seek's game is starting is told so privately", async (t) 
   await reached;
   assert.deepStrictEqual(await press(world, seek, "join", cy()), [
     ["deferUpdate"],
-    ["followUp", { content: "That game is being started.", ephemeral: true }],
+    ["followUp", STARTING],
+  ]);
+  assert.deepStrictEqual(await press(world, seek, "cancel", alice()), [
+    ["deferUpdate"],
+    ["followUp", STARTING],
   ]);
   // Requests word refusals by the reason, which stays
   assert.deepStrictEqual(
@@ -788,9 +797,41 @@ test("a Join once the game is saved is told the seek is gone", async (t) => {
   await reached;
   const late = h.buttonInteraction(world.home, cy(), `seek:join:${seek.id}`);
   await seeks.handleButton(late, world.client);
-  assert.deepStrictEqual(late.calls, [["deferUpdate"], ["followUp", TAKEN]]);
+  assert.deepStrictEqual(late.calls, [
+    ["deferUpdate"],
+    STRIPPED,
+    ["followUp", TAKEN],
+  ]);
   release();
   await first;
+});
+
+test("a forgotten seek's buttons that can't be removed still get an answer", async (t) => {
+  const world = setup(t);
+  const { seek } = await world.post();
+  const pressed = h.buttonInteraction(world.home, cy(), `seek:join:${seek.id}`);
+  seeks.messagesDeleted([seek.messageId]);
+  pressed.editReply = async () => {
+    throw h.discordError(10008);
+  };
+  await seeks.handleButton(pressed, world.client);
+  assert.deepStrictEqual(pressed.calls, [["deferUpdate"], ["followUp", TAKEN]]);
+});
+
+test("a press before the seek's post has returned leaves its buttons", async (t) => {
+  const world = setup(t);
+  const { send } = world.home;
+  let pressed;
+  // Discord can show the message, and be pressed, before it answers takBot
+  world.home.send = async (options) => {
+    const [join] = customIds(options.components);
+    pressed = h.buttonInteraction(world.home, bob(), join);
+    await seeks.handleButton(pressed, world.client);
+    return send(options);
+  };
+  const { seek } = await world.post();
+  assert.deepStrictEqual(pressed.calls, [["deferUpdate"], ["followUp", TAKEN]]);
+  assert.strictEqual(seeks.get(seek.id), seek);
 });
 
 test("an unknown button is ignored", async (t) => {
@@ -816,7 +857,11 @@ test("a deleted seek message drops the seek", async (t) => {
   assert.deepStrictEqual(kinds(), ["posted", "posted", "gone"]);
   // A press sent before the message went
   await seeks.handleButton(pressed, world.client);
-  assert.deepStrictEqual(pressed.calls, [["deferUpdate"], ["followUp", TAKEN]]);
+  assert.deepStrictEqual(pressed.calls, [
+    ["deferUpdate"],
+    STRIPPED,
+    ["followUp", TAKEN],
+  ]);
   assert.deepStrictEqual(home.createdThreads, []);
 });
 
@@ -867,6 +912,7 @@ test("a seek that expired while takBot was down is closed at start", async (t) =
   assert.deepStrictEqual(onDisk(), []);
   assert.deepStrictEqual(await press(world, seek, "join", bob(), fresh), [
     ["deferUpdate"],
+    STRIPPED,
     ["followUp", TAKEN],
   ]);
 });

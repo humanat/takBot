@@ -43,6 +43,8 @@ let unsaved = false;
 const claimed = new Set();
 // Who is having a seek posted, as guild:member
 const posting = new Set();
+// The ids of those whose message is being sent, and so aren't kept yet
+const sending = new Set();
 
 const isExpired = (seek, now = Date.now()) => now >= seek.expiresAt;
 const escaped = (displayName) => actorName({ member: { displayName } });
@@ -185,10 +187,12 @@ async function post({ channel, member, params }) {
   if (error) return { error };
 
   posting.add(poster);
+  const createdAt = Date.now();
+  const id = createdAt + crypto.randomBytes(2).toString("hex");
+  sending.add(id);
   try {
-    const createdAt = Date.now();
     const seek = {
-      id: createdAt + crypto.randomBytes(2).toString("hex"),
+      id,
       guildId,
       channelId: channel.id,
       messageId: null,
@@ -226,6 +230,7 @@ async function post({ channel, member, params }) {
     return { error: FAILED };
   } finally {
     posting.delete(poster);
+    sending.delete(id);
   }
 }
 
@@ -342,17 +347,20 @@ async function handleButton(interaction, client) {
   if (!action) return;
   // Acknowledged first, as either can outlast Discord's 3 seconds
   await interaction.deferUpdate();
-  let result;
-  if (action === "join") {
-    // Its game is on the way, so it isn't gone yet. Read before joining, which
-    // claims the seek itself.
-    const isStarting = claimed.has(id) && seeks.has(id);
-    result = await join({ id, member: interaction.member, client });
-    if (isStarting && result.error === UNAVAILABLE) {
-      result = { error: "That game is being started." };
-    }
-  } else {
-    result = await cancel({ id, memberId: interaction.user.id, client });
+  // Both read before acting, which claims or forgets the seek itself
+  const isForgotten = !seeks.has(id) && !sending.has(id);
+  // Its game is on the way, so it isn't gone yet
+  const isStarting = claimed.has(id) && seeks.has(id);
+  let result =
+    action === "join"
+      ? await join({ id, member: interaction.member, client })
+      : await cancel({ id, memberId: interaction.user.id, client });
+  if (isStarting && result.error === UNAVAILABLE) {
+    result = { error: "That game is being started." };
+  }
+  // So that nobody else presses them. They're gone if the message is.
+  if (isForgotten) {
+    await interaction.editReply({ components: [] }).catch(() => {});
   }
   if (result.error) await interaction.followUp(refusal(result.error));
 }

@@ -217,6 +217,9 @@ function buttonInteraction(channel, member, customId, message) {
       calls.push(["reply", payload]);
       press.replied = true;
     },
+    async editReply(payload) {
+      calls.push(["editReply", payload]);
+    },
     async followUp(payload) {
       calls.push(["followUp", payload]);
     },
