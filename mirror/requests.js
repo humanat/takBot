@@ -76,6 +76,19 @@ const isPlyIndex = ({ plyIndex }) => Number.isInteger(plyIndex);
 const postsSeek = ({ type, payload }) =>
   type === "newGame" && payload.opponentId == null;
 
+// A new game naming a finished one is to follow it where it was played
+const followsGame = ({ type, gameId }) => type === "newGame" && gameId != null;
+
+const isGameId = (id) => typeof id === "string" && id !== "";
+
+// Whether the channel's last game was between exactly these two
+function playedLast(channelId, ids) {
+  const game = util.getGameData({ channelId });
+  if (!game) return false;
+  const players = [game.player1Id, game.player2Id];
+  return players.sort().join() === [...ids].sort().join();
+}
+
 const namesSeek = ({ seekId, ...rest }) =>
   typeof seekId === "string" &&
   seekId.length > 0 &&
@@ -131,15 +144,17 @@ const ACTIONS = {
     startGame(msg, opponent, gameParams(payload)),
 };
 
-function isValid({ type, gameId, payload }) {
+function isValid(request) {
+  const { type, gameId, payload } = request;
   if (!Object.hasOwn(PAYLOADS, type)) return false;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return false;
   }
   if (OF_SEEK.includes(type)) {
     if (gameId != null) return false;
-  } else if (type !== "newGame" && !(typeof gameId === "string" && gameId)) {
-    return false;
+  } else if (type !== "newGame" || followsGame(request)) {
+    // A seek follows no game
+    if (!isGameId(gameId) || postsSeek(request)) return false;
   }
   return PAYLOADS[type](payload);
 }
@@ -289,10 +304,29 @@ function createHandler({
   const isExpired = ({ createdAt }) =>
     !(now() - createdAt?.toMillis() <= MAX_AGE_MS);
 
-  // The thread the request's game is in, for a new game the home channel it is
-  // started from, or for a seek's request the channel the seek is in. null if
-  // there's none takBot can act in.
-  async function findPlace({ type, gameId, payload }) {
+  // Where the game a new one is to follow was played, or nothing if that's
+  // unknown or gone, for the new one to start from the home channel instead.
+  // Throws if Discord can't say for now.
+  async function findFollowed(gameId) {
+    const thread = await store.gameChannel(gameId);
+    if (!thread || !Object.hasOwn(config.guilds, thread.guildId)) return;
+    const { guildId, channelId } = thread;
+    const channel = await client.channels.fetch(channelId).catch((err) => {
+      if (!NOT_THERE.includes(err?.code)) throw err;
+    });
+    if (channel?.guildId !== guildId) return;
+    return { guildId, channelId, channel, isFollowing: true };
+  }
+
+  // The thread the request's game is in, for a new game the channel of the game
+  // it follows or else the home channel, or for a seek's request the channel
+  // the seek is in. null if there's none takBot can act in.
+  async function findPlace(request) {
+    const { type, gameId, payload } = request;
+    if (followsGame(request)) {
+      const followed = await findFollowed(gameId);
+      if (followed) return followed;
+    }
     let guildId;
     let channelId;
     if (OF_SEEK.includes(type)) {
@@ -445,8 +479,9 @@ function createHandler({
   }
 
   // Run when the channel is free for it
-  async function carryOut(request, { guildId, channelId, channel }, finish) {
+  async function carryOut(request, place, finish) {
     const { type, discordId, gameId, payload } = request;
+    const { guildId, channelId, channel, isFollowing } = place;
     const reject = (reason) => finish("rejected", { reason });
     // It may have waited a long while
     if (isExpired(request)) return reject("Expired");
@@ -479,6 +514,13 @@ function createHandler({
       return actOnSeek(request, channel, member, finish);
     }
     if (type !== "newGame" && !isCurrent(channelId, gameId)) {
+      return reject("Game unavailable");
+    }
+    // Nothing is to be done in a thread for someone who isn't a player in it
+    if (
+      isFollowing &&
+      !playedLast(channelId, [discordId, payload.opponentId])
+    ) {
       return reject("Game unavailable");
     }
     if (type === "chat") {
@@ -544,13 +586,16 @@ function createHandler({
     inTurn(line, async () => {
       const place = await admission;
       if (!place) return;
-      return inTurn(`channel ${place.channelId}`, async () => {
+      const turn = inTurn(`channel ${place.channelId}`, async () => {
         // Asked for only now, so that no place is held while waiting for a
         // channel. It's given up once the answer is written, however long the
         // action takes; every way out of carrying it out answers it.
         finished.then(await places.toCarryOut());
         await carryOut(request, place, finish);
       });
+      // A wait for some game's thread mustn't hold up the other new games
+      if (!place.isFollowing) return turn;
+      turn.catch(fail);
     }).catch(fail);
     return finished;
   }

@@ -153,6 +153,37 @@ test("a new game requested is started and mirrored", async (t) => {
   assert.deepStrictEqual(errors, []);
 });
 
+test("a new game requested after a finished one follows it in its thread", async (t) => {
+  const { gameId: first, client } = setup(t);
+  const { mirror, errors } = await startMirror(t, client);
+
+  await requestRef("resign").set(
+    moveRequest(first, { type: "resign", payload: { plyIndex: 0 } }),
+  );
+  assert.strictEqual((await answered("resign")).status, "done");
+  await mirror.idle();
+
+  await requestRef("again").set(
+    moveRequest(first, {
+      type: "newGame",
+      payload: { opponentId: BOB, size: 6 },
+    }),
+  );
+  const request = await answered("again");
+  await mirror.idle();
+
+  assert.strictEqual(request.status, "done");
+  const { gameId, channelId } = request.result;
+  assert.strictEqual(channelId, "900");
+  assert.notStrictEqual(gameId, first);
+  assert.strictEqual((await mirroredGame(gameId)).exists, true);
+  assert.strictEqual(
+    (await mirroredGame(first)).get("discord.nextGameId"),
+    gameId,
+  );
+  assert.deepStrictEqual(errors, []);
+});
+
 test("a seek posted, mirrored, joined by request, and its game mirrored", async (t) => {
   const { client } = setup(t);
   seeks.load();

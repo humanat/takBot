@@ -67,6 +67,8 @@ PTN Ninja never changes a game itself. When a player who has connected Discord m
 
 Each Discord account can have at most five requests being handled at once. It can start one new game every 30 seconds (posting or joining an open game counts as one; cancelling doesn't), and send five chat messages every 15 seconds.
 
+A `newGame` with an opponent starts in a new thread of the home channel. If its `gameId` names a finished game, it starts in that game's thread instead, as `/tak` typed there would, so long as the last game there was between the same two players; otherwise it's rejected as `Game unavailable`. It goes to the home channel if the thread is gone. With no opponent, a `gameId` makes it an `Invalid request`.
+
 Three requests are about open games:
 
 - `newGame` with no opponent posts one in the server's `homeChannelId` channel. Its result is `seekId`, `channelId` and `messageId`.

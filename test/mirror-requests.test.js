@@ -13,6 +13,7 @@ const { parsePtn } = require("../mirror/ptn");
 const resign = require("../commands/resign");
 const draw = require("../commands/draw");
 const rematch = require("../commands/rematch");
+const mirrorModule = require("../mirror/index");
 const h = require("./helpers");
 
 const NOW = 1_700_000_000_000;
@@ -1532,3 +1533,219 @@ test("with seeks off, all three are Invalid request, and a challenge still works
   const challenge = await send(world, "newGame", { opponentId: "222" });
   assert.strictEqual(challenge.status, "done");
 });
+
+// Ann and Bob's game over, ready to be followed by another in its thread
+async function finishedSetup(t, options) {
+  const world = setup(t, options);
+  await resign.execute(h.interaction(world.channel, ann()));
+  world.channel.sent.length = 0;
+  return world;
+}
+
+const follow = (world, extra, payload = {}) =>
+  world.request(
+    "newGame",
+    { opponentId: "222", ...payload },
+    { gameId: world.game.gameId, ...extra },
+  );
+
+test("a new game naming a finished game starts in its thread, with the new options", async (t) => {
+  const world = await finishedSetup(t);
+  await world.handle(follow(world, {}, { size: 6, color: "black" }));
+  const saved = util.getGameData({ channel: world.channel });
+  assert.notStrictEqual(saved.gameId, world.game.gameId);
+  assert.deepStrictEqual(world.finished, [
+    {
+      id: "r1",
+      status: "done",
+      result: { gameId: saved.gameId, channelId: THREAD },
+    },
+  ]);
+  assert.strictEqual(saved.size, 6);
+  assert.strictEqual(saved.player2Id, "111");
+  assert.strictEqual(world.channel.createdThreads.length, 0);
+  assert.strictEqual(world.home.createdThreads.length, 0);
+  assert.strictEqual(world.home.sent.length, 0);
+  // The first board is posted after the request is answered
+  await tick();
+  assert.strictEqual(world.channel.sent.length, 1);
+});
+
+test("either player may start it, whichever side they had", async (t) => {
+  const world = await finishedSetup(t);
+  await world.handle(follow(world, world.asBob, { opponentId: "111" }));
+  assert.strictEqual(world.finished[0].status, "done");
+  assert.strictEqual(world.finished[0].result.channelId, THREAD);
+});
+
+test("the earlier game is marked as moved on", async (t) => {
+  const world = await finishedSetup(t);
+  const marks = [];
+  world.client.users = h.fakeUsers();
+  const mirror = mirrorModule.start(world.client, {
+    config: {
+      guilds: { [GUILD]: {} },
+      requests: false,
+      chat: false,
+      seeks: false,
+    },
+    store: {
+      collection: "t_gamesPublic",
+      writeGame: async () => {},
+      writeGameKeepingPlayers: async () => {},
+      writeProfile: async () => {},
+      markChannelGone: async () => {},
+      ongoingGames: async () => [],
+      setNextGame: async (...args) => void marks.push(args.join(" ")),
+    },
+    log: () => {},
+    onError: (err) => world.errors.push(err),
+  });
+  t.after(() => mirror.stop());
+  await mirror.idle();
+  marks.length = 0;
+
+  await world.handle(follow(world));
+  await mirror.idle();
+  const { gameId } = util.getGameData({ channel: world.channel });
+  assert.deepStrictEqual([...new Set(marks)], [`${THREAD} ${gameId}`]);
+});
+
+for (const [what, arrange] of [
+  ["gone", (w) => w.channels.delete(THREAD)],
+  ["unknown", (w) => (w.store.gameChannel = async () => null)],
+  [
+    "in a server no longer listed",
+    (w) =>
+      (w.store.gameChannel = async () => ({
+        channelId: THREAD,
+        guildId: "11",
+      })),
+  ],
+]) {
+  test(`if the thread is ${what}, it starts in the home channel`, async (t) => {
+    const world = await finishedSetup(t);
+    arrange(world);
+    await world.handle(follow(world));
+    const thread = world.home.createdThreads[0];
+    const { gameId } = util.getGameData({ channel: thread });
+    assert.deepStrictEqual(world.finished, [
+      { id: "r1", status: "done", result: { gameId, channelId: thread.id } },
+    ]);
+    assert.strictEqual(world.channel.sent.length, 0);
+  });
+}
+
+test("a thread that can't be fetched for now is not replaced", async (t) => {
+  const world = await finishedSetup(t);
+  const { fetch } = world.client.channels;
+  world.client.channels.fetch = async (id) => {
+    if (id === THREAD) throw discordError(500);
+    return fetch(id);
+  };
+  await assertRejected(world, follow(world), "Something went wrong.");
+  assert.strictEqual(world.errors.length, 1);
+  assert.strictEqual(world.home.createdThreads.length, 0);
+});
+
+for (const [what, extra, opponentId] of [
+  ["a third member", { uid: "u-cy", discordId: "333" }, "222"],
+  ["a player naming someone else", {}, "333"],
+  ["a player naming themselves", {}, "111"],
+]) {
+  test(`only that game's two players may, against each other: ${what}`, async (t) => {
+    const world = await finishedSetup(t);
+    await assertRejected(
+      world,
+      follow(world, extra, { opponentId }),
+      "Game unavailable",
+    );
+    assert.strictEqual(world.channel.sent.length, 0);
+    assert.strictEqual(world.home.sent.length, 0);
+    assert.strictEqual(world.home.createdThreads.length, 0);
+  });
+}
+
+test("a game whose thread takBot knows nothing of is unavailable", async (t) => {
+  const world = await finishedSetup(t);
+  util.cleanupFiles(THREAD, true);
+  await assertRejected(world, follow(world), "Game unavailable");
+  assert.strictEqual(world.channel.sent.length, 0);
+});
+
+test("players are those of the thread's last game, when its turn comes", async (t) => {
+  const world = await finishedSetup(t);
+  const guild = await world.client.guilds.fetch(GUILD);
+  const fetchMember = guild.members.fetch;
+  guild.members.fetch = async (options) => {
+    guild.members.fetch = fetchMember;
+    h.seedGame(world.channel, { player1Id: "333", player1: "Cy" });
+    return fetchMember(options);
+  };
+  await world.handle(follow(world));
+  assert.deepStrictEqual(world.finished, [
+    { id: "r1", status: "rejected", reason: "Game unavailable" },
+  ]);
+  assert.strictEqual(world.channel.sent.length, 0);
+});
+
+test("refused while a game is running there", async (t) => {
+  const world = setup(t);
+  await assertRejected(world, follow(world), "There's a game in progress!");
+  assert.strictEqual(world.channel.sent.length, 0);
+});
+
+test("a failed start leaves the finished game's thread as it was", async (t) => {
+  const world = await finishedSetup(t);
+  await assertRejected(world, follow(world, {}, { komi: 9 }), "Invalid komi.");
+  assert.strictEqual(world.channel.deleted, false);
+  assert.strictEqual(world.channel.sent.length, 0);
+});
+
+test("a new game waiting for its thread holds up none from the home channel", async (t) => {
+  const world = setup(t);
+  const send = world.channel.send;
+  let release;
+  world.channel.send = async (content) => {
+    await new Promise((resolve) => (release = resolve));
+    return send(content);
+  };
+  // Done once made, though the thread stays busy with its post
+  await world.handle(world.request("resign", { plyIndex: 0 }));
+  world.channel.send = send;
+  const next = world.handle(follow(world));
+  await world.handle(
+    world.request(
+      "newGame",
+      { opponentId: "222" },
+      { uid: "u-cy", discordId: "333" },
+    ),
+  );
+  assert.deepStrictEqual(
+    world.finished.map(({ id }) => id),
+    ["r1", "r3"],
+  );
+  release();
+  await next;
+  assert.strictEqual(outcomes(world).r2, "done");
+});
+
+test("a seek can't name a game", async (t) => {
+  const world = await finishedSetup(t);
+  await assertRejected(
+    world,
+    world.request("newGame", { size: 5 }, { gameId: world.game.gameId }),
+    "Invalid request",
+  );
+  assert.deepStrictEqual(seeks.all(), []);
+});
+
+for (const [what, gameId] of [
+  ["a number", 5],
+  ["empty", ""],
+]) {
+  test(`a new game whose gameId is ${what} is invalid`, async (t) => {
+    const world = await finishedSetup(t);
+    await assertRejected(world, follow(world, { gameId }), "Invalid request");
+  });
+}
