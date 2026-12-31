@@ -71,7 +71,7 @@ Each Discord account can have at most five requests being handled at once. It ca
 
 A `newGame` with an opponent starts in a new thread of the home channel. If its `gameId` names a finished game, it starts in that game's thread instead, as `/tak` typed there would, so long as the last game there was between the same two players; otherwise it's rejected as `Game unavailable`. It goes to the home channel if the thread is gone. With no opponent, a `gameId` makes it an `Invalid request`.
 
-A request does nothing the member couldn't do in Discord, though the restrictions a server puts on `/tak` itself under Integrations aren't consulted. These are rejected as `Not allowed to post`:
+A request is held to what the member could do in Discord. The restrictions a server puts on `/tak` itself under Integrations aren't consulted, though. These are rejected as `Not allowed to post`:
 
 - `move` and `chat`, if the sender is timed out, or can't view the game's channel or thread or send messages there;
 - `undo`, `draw`, `rematch` and `newGame`, if the sender is timed out, or can't view the channel the game is or would be in or use slash commands there (for a thread, the channel it belongs to);
