@@ -17,7 +17,7 @@ for (const file of commandFiles) {
     commands.push(command.data.toJSON());
   } else {
     console.log(
-      `[WARNING] The command at ${filePath} is missing a required "data" or "execute" property.`
+      `[WARNING] The command at ${filePath} is missing a required "data" or "execute" property.`,
     );
   }
 }
@@ -27,7 +27,7 @@ const rest = new REST().setToken(token);
 (async () => {
   try {
     console.log(
-      `Started refreshing ${commands.length} application (/) commands.`
+      `Started refreshing ${commands.length} application (/) commands.`,
     );
 
     const data = await rest.put(Routes.applicationCommands(clientId), {
@@ -35,9 +35,11 @@ const rest = new REST().setToken(token);
     });
 
     console.log(
-      `Successfully reloaded ${data.length} application (/) commands.`
+      `Successfully reloaded ${data.length} application (/) commands.`,
     );
   } catch (error) {
     console.error(error);
+    // For scripts/deploy.sh to stop on
+    process.exitCode = 1;
   }
 })();
