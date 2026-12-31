@@ -231,9 +231,10 @@ module.exports = {
   // against oneself). Other posts are left as they are.
   remotePost(msg, text, nextPlayerId, did) {
     if (!msg.isRemote) return { content: text };
-    const name = Discord.escapeMarkdown(
-      msg.member?.displayName ?? msg.author.username ?? "Someone",
-    );
+    // A name written as a masked link would otherwise post as one
+    const name = Discord.escapeMarkdown(msg.member?.displayName ?? "Someone", {
+      maskedLink: true,
+    });
     return {
       content: `**${name}** ${did} ${text}`,
       allowedMentions: {
