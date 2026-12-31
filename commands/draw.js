@@ -100,7 +100,8 @@ module.exports = {
           gameData.gameId
         }](${getLink(gameData.gameId)})`,
         null,
-        "accepted the draw.",
+        // Only the opponent can accept, and the post says it was
+        null,
       );
       const finalMessage = await sendMessage(
         interaction,
