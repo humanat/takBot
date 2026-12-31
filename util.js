@@ -238,7 +238,8 @@ module.exports = {
       maskedLink: true,
     });
     return {
-      content: `**${name}** ${did} ${text}`,
+      // A move needs no telling: the post reads as one typed in Discord does
+      content: did ? `**${name}** ${did} ${text}` : text,
       allowedMentions: {
         users:
           nextPlayerId && nextPlayerId !== msg.author.id ? [nextPlayerId] : [],
@@ -337,7 +338,7 @@ module.exports = {
         msg,
         message,
         nextPlayer,
-        "played",
+        null,
       );
       await module.exports.sendPngToDiscord(msg, canvas, content, options);
 
@@ -367,7 +368,7 @@ module.exports = {
             gameData.gameId
           }](${module.exports.getLink(gameData.gameId)})`,
         null,
-        "played",
+        null,
       );
       const finalMessage = await module.exports.sendPngToDiscord(
         msg,

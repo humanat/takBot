@@ -32,7 +32,11 @@ test("a remote move is applied and posted in the channel", async (t) => {
   assert.deepStrictEqual(out, { ok: true });
   assert.strictEqual(util.getGameData({ channel }).tps, "x5/x5/x5/x5/2,x4 2 1");
   assert.strictEqual(channel.sent.length, 1);
-  assert.match(channel.sent[0].content, /^\*\*Ann\*\* played a1 \| .*<@222>/);
+  // Exactly what a move typed in Discord posts
+  const typed = setup(t).channel;
+  await h.play(typed, ["a1"]);
+  assert.strictEqual(channel.sent[0].content, typed.sent[0].content);
+  assert.match(channel.sent[0].content, /^a1 \| .*<@222>/);
 });
 
 test("a remote rejection is returned, not posted", async (t) => {
@@ -146,13 +150,13 @@ test("a remote move pings only the next player, a Discord move uses no allowedMe
   assert.strictEqual(channel.sent[1].allowedMentions, undefined);
 });
 
-test("a remote move that ends the game says who played it", async (t) => {
+test("a remote move that ends the game is posted as a typed one, and pings nobody", async (t) => {
   const { channel } = setup(t, { size: 3 });
   await h.play(channel, ["a3", "a1", "b1", "b3"]);
   assert.deepStrictEqual(await move(channel, ann(), "c1"), { ok: true });
   const end = channel.sent.find((m) => /Game Ended R-0/.test(m.content));
   assert.ok(end, "the game-end message was sent");
-  assert.ok(end.content.startsWith("**Ann** played "), end.content);
+  assert.ok(end.content.startsWith("c1 | GG "), end.content);
   assert.deepStrictEqual(end.allowedMentions, { users: [] });
   for (const post of channel.sent.slice(-2)) {
     assert.deepStrictEqual(post.allowedMentions, { users: [] });
@@ -187,8 +191,16 @@ test("a resignation typed in Discord still waits for the rename", async (t) => {
 
 test("a remote post names who acted without mentioning them", async (t) => {
   const { channel } = setup(t);
-  await move(channel, h.fakeMember("111", "_Al*ice_"), "a1");
-  const { content } = channel.sent[0];
-  assert.ok(!content.includes("<@111>"), content);
-  assert.ok(content.startsWith("**\\_Al\\*ice\\_** played "), content);
+  await h.play(channel, ["a1"]);
+  await runRemote(
+    (m) => require("../commands/resign").execute(m),
+    createRemoteMessage({ channel, member: h.fakeMember("222", "_B*ob_") }),
+  );
+  const post = channel.sent.find((m) => / resigned\. /.test(m.content));
+  assert.ok(post, "the resignation was posted");
+  assert.ok(!post.content.includes("<@222>"), post.content);
+  assert.ok(
+    post.content.startsWith("**\\_B\\*ob\\_** resigned. "),
+    post.content,
+  );
 });
