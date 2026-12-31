@@ -60,14 +60,15 @@ test("there's nothing to undo at the start", async (t) => {
 const UNDONE =
   "Undo complete!\nYour turn 1, <@111>.\nType a valid move in [PTN](<https://ustak.org/portable-tak-notation/>) to play.";
 
-test("a remote undo says who undid, and pings nobody: the turn is their own", async (t) => {
+test("a remote undo is posted as one in Discord, and pings nobody: the turn is their own", async (t) => {
   h.useTempRoot(t);
   const channel = h.fakeChannel("900", "Ann-🆚-Bob");
   h.seedGame(channel);
   await h.play(channel, ["a1"]);
   await runRemote((m) => undo.execute(m), remote(channel, ann()));
   const post = channel.sent.at(-1);
-  assert.strictEqual(post.content, `**Ann** undid their move. ${UNDONE}`);
+  // Exactly what /undo posts in Discord
+  assert.strictEqual(post.content, UNDONE);
   assert.deepStrictEqual(post.allowedMentions, { users: [] });
 });
 

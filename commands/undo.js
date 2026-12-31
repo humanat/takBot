@@ -69,7 +69,8 @@ module.exports = {
       interaction,
       message,
       gameData[`player${canvas.player}Id`],
-      "undid their move.",
+      // Whose turn it is again says who undid
+      null,
     );
     return sendPngToDiscord(interaction, canvas, content, options);
   },
