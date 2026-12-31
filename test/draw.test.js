@@ -178,7 +178,7 @@ test("a remote draw offer pings only the opponent", async (t) => {
   h.seedGame(channel);
   await remoteDraw(channel, ann());
   assert.deepStrictEqual(channel.sent.at(-1), {
-    content: "<@111> offers a draw. <@222>, use `/draw` to accept.",
+    content: "**Ann** offers a draw. <@222>, use `/draw` to accept.",
     files: [],
     pinned: false,
     allowedMentions: { users: ["222"] },
@@ -194,7 +194,7 @@ test("a remote acceptance says who accepted, and pings nobody", async (t) => {
   const [post, notice] = channel.sent;
   assert.strictEqual(
     post.content,
-    `<@222> accepted the draw. Draw accepted! Game Ended 1/2-1/2\nHere's a link to the completed game:\nID: [${game.gameId}](${util.getLink(game.gameId)})`,
+    `**Bob** accepted the draw. Draw accepted! Game Ended 1/2-1/2\nHere's a link to the completed game:\nID: [${game.gameId}](${util.getLink(game.gameId)})`,
   );
   assert.deepStrictEqual(post.allowedMentions, { users: [] });
   assert.deepStrictEqual(notice.allowedMentions, { users: [] });

@@ -67,7 +67,7 @@ test("a remote undo says who undid, and pings nobody: the turn is their own", as
   await h.play(channel, ["a1"]);
   await runRemote((m) => undo.execute(m), remote(channel, ann()));
   const post = channel.sent.at(-1);
-  assert.strictEqual(post.content, `<@111> undid their move. ${UNDONE}`);
+  assert.strictEqual(post.content, `**Ann** undid their move. ${UNDONE}`);
   assert.deepStrictEqual(post.allowedMentions, { users: [] });
 });
 

@@ -168,12 +168,12 @@ test("a remote start says who started it, and pings only the next player", async
   const post = thread.sent.at(-1);
   assert.strictEqual(
     post.content,
-    `<@111> started a game from PTN Ninja. ${firstPost("222")}`,
+    `**Ann** started a game from PTN Ninja. ${firstPost("222")}`,
   );
   assert.deepStrictEqual(post.allowedMentions, { users: ["222"] });
   assert.deepStrictEqual(home.sent, [
     {
-      content: `<@111> started a game from PTN Ninja. <#${thread.id}>`,
+      content: `**Ann** started a game from PTN Ninja. <#${thread.id}>`,
       files: [],
       pinned: false,
       allowedMentions: { users: [] },

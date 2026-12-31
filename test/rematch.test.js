@@ -86,7 +86,7 @@ test("a rematch of a game started from a custom TPS posts the same first board",
   assert.strictEqual(
     ix.replies[0].content,
     start.content
-      .replace("<@111> started a game from PTN Ninja. ", "")
+      .replace("**Ann** started a game from PTN Ninja. ", "")
       .replace("<@111>", "<@222>"),
   );
 });
@@ -105,7 +105,7 @@ test("a remote rematch says who started it, and pings only the next player", asy
     createRemoteMessage({ channel, member: ann() }),
   );
   const post = channel.sent.at(-1);
-  assert.strictEqual(post.content, `<@111> started a rematch. ${FIRST_POST}`);
+  assert.strictEqual(post.content, `**Ann** started a rematch. ${FIRST_POST}`);
   assert.deepStrictEqual(post.allowedMentions, { users: ["222"] });
 });
 

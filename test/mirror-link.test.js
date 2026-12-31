@@ -18,7 +18,7 @@ const URL = "https://x.test/g/G";
 const WATCH = `\n[Watch live on PTN Ninja](<${URL}>)`;
 const config = { appUrl: "https://x.test", guilds: { g1: {} } };
 // A remote start's first post says who started it
-const STARTED = "<@111> started a game from PTN Ninja. ";
+const STARTED = "**Ann** started a game from PTN Ninja. ";
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
 function useLink(t, fn = () => URL) {

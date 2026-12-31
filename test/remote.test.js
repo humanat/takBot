@@ -32,7 +32,7 @@ test("a remote move is applied and posted in the channel", async (t) => {
   assert.deepStrictEqual(out, { ok: true });
   assert.strictEqual(util.getGameData({ channel }).tps, "x5/x5/x5/x5/2,x4 2 1");
   assert.strictEqual(channel.sent.length, 1);
-  assert.match(channel.sent[0].content, /^<@111> played a1 \| .*<@222>/);
+  assert.match(channel.sent[0].content, /^\*\*Ann\*\* played a1 \| .*<@222>/);
 });
 
 test("a remote rejection is returned, not posted", async (t) => {
@@ -152,7 +152,7 @@ test("a remote move that ends the game says who played it", async (t) => {
   assert.deepStrictEqual(await move(channel, ann(), "c1"), { ok: true });
   const end = channel.sent.find((m) => /Game Ended R-0/.test(m.content));
   assert.ok(end, "the game-end message was sent");
-  assert.ok(end.content.startsWith("<@111> played "), end.content);
+  assert.ok(end.content.startsWith("**Ann** played "), end.content);
   assert.deepStrictEqual(end.allowedMentions, { users: [] });
   for (const post of channel.sent.slice(-2)) {
     assert.deepStrictEqual(post.allowedMentions, { users: [] });
@@ -183,4 +183,12 @@ test("a resignation typed in Discord still waits for the rename", async (t) => {
   assert.strictEqual(isDone, false);
   release();
   await done;
+});
+
+test("a remote post names who acted without mentioning them", async (t) => {
+  const { channel } = setup(t);
+  await move(channel, h.fakeMember("111", "_Al*ice_"), "a1");
+  const { content } = channel.sent[0];
+  assert.ok(!content.includes("<@111>"), content);
+  assert.ok(content.startsWith("**\\_Al\\*ice\\_** played "), content);
 });

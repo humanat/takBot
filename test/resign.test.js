@@ -97,7 +97,7 @@ test("a remote resignation says who resigned, and pings nobody", async (t) => {
   const [post, notice] = channel.sent;
   assert.strictEqual(
     post.content,
-    `<@111> resigned. GG <@222>! Game Ended 0-1\nHere's a link to the completed game:\nID: [${game.gameId}](${util.getLink(game.gameId)})`,
+    `**Ann** resigned. GG <@222>! Game Ended 0-1\nHere's a link to the completed game:\nID: [${game.gameId}](${util.getLink(game.gameId)})`,
   );
   assert.deepStrictEqual(post.allowedMentions, { users: [] });
   assert.match(notice.content, /^This channel will self-destruct /);
