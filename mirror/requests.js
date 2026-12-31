@@ -170,6 +170,18 @@ function mayPost(channel, member) {
   return !!permissions?.has([PermissionFlagsBits.ViewChannel, send]);
 }
 
+// Whether the member could start a game in the channel by typing /tak there,
+// so that a request is no way round a time-out or the channel's permissions
+function mayStart(channel, member) {
+  if (member.isCommunicationDisabled()) return false;
+  return !!channel
+    .permissionsFor(member)
+    ?.has([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.UseApplicationCommands,
+    ]);
+}
+
 // Runs the jobs given under one key one at a time, in the order given
 function createLines() {
   const lines = new Map();
@@ -407,6 +419,10 @@ function createHandler({
       outcome = await seeks.cancel({ id, memberId: discordId, client });
     } else {
       const params = gameParams(payload);
+      // To a seek these are as good as left out, and so aren't kept as given
+      for (const key of ["size", "opening"]) {
+        if (!params[key]) delete params[key];
+      }
       outcome = await seeks.post({ channel, member, params });
     }
     const { error, reason = error, madeThread, seek, gameId } = outcome;
@@ -493,15 +509,21 @@ function createHandler({
       // those who have left
       (await fetched(guild.members.fetch({ user: id, force: true })));
     const member = await fetchMember(discordId);
-    if (!member) return reject("Not in the server");
+    if (!member) {
+      return reject(type === "joinSeek" ? NO_SEEK : "Not in the server");
+    }
     let opponent;
     if (type === "newGame" && !postsSeek(request)) {
       opponent = await fetchMember(payload.opponentId);
       if (!opponent) return reject("Opponent not in the server");
     }
     // A thread's permissions are worked out from its parent's
-    if (type === "chat" && !(await fetched(textChannelOf(client, channel)))) {
-      return reject(NO_CHAT);
+    let textChannel;
+    if (type === "chat" || type === "newGame") {
+      textChannel = await fetched(textChannelOf(client, channel));
+      if (!textChannel) {
+        return reject(type === "chat" ? NO_CHAT : "Game unavailable");
+      }
     }
 
     // Nothing may be awaited from here until the action has begun, so that
@@ -510,7 +532,16 @@ function createHandler({
       // Nothing about a channel is for someone who can't view it
       const canView = () =>
         channel.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel);
-      if (type === "joinSeek" && !canView()) return reject(NO_SEEK);
+      if (type === "joinSeek") {
+        if (!canView()) return reject(NO_SEEK);
+        if (member.isCommunicationDisabled()) return reject(NOT_ALLOWED);
+      }
+      if (postsSeek(request) && !mayStart(textChannel, member)) {
+        return reject(NOT_ALLOWED);
+      }
+      // Someone else's seek is answered as one that isn't there
+      const isOthers = seeks.get(payload.seekId)?.posterId !== discordId;
+      if (type === "cancelSeek" && isOthers) return reject(NO_SEEK);
       return actOnSeek(request, channel, member, finish);
     }
     if (type !== "newGame" && !isCurrent(channelId, gameId)) {
@@ -522,6 +553,9 @@ function createHandler({
       !playedLast(channelId, [discordId, payload.opponentId])
     ) {
       return reject("Game unavailable");
+    }
+    if (type === "newGame" && !mayStart(textChannel, member)) {
+      return reject(NOT_ALLOWED);
     }
     if (type === "chat") {
       if (!mayPost(channel, member)) return reject(NOT_ALLOWED);

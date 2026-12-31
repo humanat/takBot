@@ -27,6 +27,7 @@ function fakeMember(id, displayName) {
     id,
     displayName,
     user: { id },
+    isCommunicationDisabled: () => false,
     displayAvatarURL: ({ size }) => `${id}.png?size=${size}`,
   };
 }
@@ -44,9 +45,12 @@ function fakeChannel(id, name = "", { isThread = false } = {}) {
     name,
     guildId: "g1",
     isThread: () => isThread,
-    // Everyone can view it, unless a test says otherwise
+    // Everyone can view it and use commands, unless a test says otherwise
     permissionsFor: () =>
-      new PermissionsBitField([PermissionFlagsBits.ViewChannel]),
+      new PermissionsBitField([
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.UseApplicationCommands,
+      ]),
     messages: {
       async fetch(messageId) {
         const message = messages.get(messageId);

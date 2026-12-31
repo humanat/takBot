@@ -1460,7 +1460,7 @@ test("cancelling by request, by the poster only", async (t) => {
   const { id } = await postSeek(world);
   assert.deepStrictEqual(
     await send(world, "cancelSeek", { seekId: id }, world.asBob),
-    rejected("Only whoever posted it can cancel it."),
+    rejected("Seek unavailable"),
   );
   assert.ok(seeks.get(id));
   assert.deepStrictEqual(await send(world, "cancelSeek", { seekId: id }), {
@@ -1747,5 +1747,135 @@ for (const [what, gameId] of [
   test(`a new game whose gameId is ${what} is invalid`, async (t) => {
     const world = await finishedSetup(t);
     await assertRejected(world, follow(world, { gameId }), "Invalid request");
+  });
+}
+
+const timeOut = (world, id) => {
+  world.members.get(id).isCommunicationDisabled = () => true;
+  return () => (world.members.get(id).isCommunicationDisabled = () => false);
+};
+
+// Leave a channel's members only the permissions given
+const allow = (channel, flags) => {
+  const { permissionsFor } = channel;
+  channel.permissionsFor = () => new PermissionsBitField(flags);
+  return () => (channel.permissionsFor = permissionsFor);
+};
+
+// Refused with nothing made, and no wait before trying again once allowed
+async function assertNotStarted(world, lift, type, payload, who, extra) {
+  const made = () => ({
+    sent: [world.home.sent.length, world.channel.sent.length],
+    threads: world.home.createdThreads.length,
+    seeks: seeks.all().map(({ id }) => id),
+  });
+  const attempt = () => send(world, type, payload, { ...who, ...extra });
+  const before = made();
+  assert.deepStrictEqual(await attempt(), rejected("Not allowed to post"));
+  assert.deepStrictEqual(made(), before);
+  lift();
+  assert.strictEqual((await attempt()).status, "done");
+}
+
+const { ViewChannel, UseApplicationCommands } = PermissionFlagsBits;
+
+for (const [what, arrange, payload] of [
+  ["a timed-out poster", (w) => timeOut(w, "111"), {}],
+  [
+    "a poster who can't view the home channel",
+    (w) => allow(w.home, [UseApplicationCommands]),
+    {},
+  ],
+  [
+    "a poster without UseApplicationCommands",
+    (w) => allow(w.home, [ViewChannel]),
+    {},
+  ],
+  ["a timed-out challenger", (w) => timeOut(w, "111"), { opponentId: "222" }],
+  [
+    "a challenger who can't view the home channel",
+    (w) => allow(w.home, [UseApplicationCommands]),
+    { opponentId: "222" },
+  ],
+  [
+    "a challenger without UseApplicationCommands",
+    (w) => allow(w.home, [ViewChannel]),
+    { opponentId: "222" },
+  ],
+]) {
+  test(`${what} starts nothing`, async (t) => {
+    const world = setup(t);
+    await assertNotStarted(world, arrange(world), "newGame", payload);
+  });
+}
+
+test("a timed-out joiner starts nothing", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  const lift = timeOut(world, "222");
+  await assertNotStarted(world, lift, "joinSeek", { seekId: id }, world.asBob);
+});
+
+test("a timed-out joiner who can't view the channel is told nothing of it", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  timeOut(world, "222");
+  allow(world.home, []);
+  assert.deepStrictEqual(
+    await send(world, "joinSeek", { seekId: id }, world.asBob),
+    rejected("Seek unavailable"),
+  );
+});
+
+test("a timed-out poster can still cancel", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  timeOut(world, "111");
+  assert.deepStrictEqual(await send(world, "cancelSeek", { seekId: id }), {
+    status: "done",
+  });
+});
+
+// A finished game's thread, under the home channel
+async function threadSetup(t) {
+  const world = await finishedSetup(t);
+  Object.assign(world.channel, { isThread: () => true, parent: world.home });
+  return world;
+}
+
+for (const [what, arrange] of [
+  ["a timed-out player", (w) => timeOut(w, "111")],
+  [
+    "a player without UseApplicationCommands in the thread's parent",
+    (w) => allow(w.home, [ViewChannel]),
+  ],
+]) {
+  test(`${what} starts nothing in a finished game's thread`, async (t) => {
+    const world = await threadSetup(t);
+    const lift = arrange(world);
+    const payload = { opponentId: "222" };
+    const extra = { gameId: world.game.gameId };
+    await assertNotStarted(world, lift, "newGame", payload, {}, extra);
+  });
+}
+
+test("a joiner who has left the server is told the seek is unavailable", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  world.members.delete("222");
+  assert.deepStrictEqual(
+    await send(world, "joinSeek", { seekId: id }, world.asBob),
+    rejected("Seek unavailable"),
+  );
+});
+
+for (const falsy of [
+  { size: 0, opening: "" },
+  { size: "", opening: false },
+]) {
+  test(`a seek by request leaves out ${JSON.stringify(falsy)}`, async (t) => {
+    const world = setup(t);
+    const seek = await postSeek(world, { ...falsy, komi: 0 });
+    assert.deepStrictEqual(seek.params, { komi: 0 });
   });
 }
