@@ -82,3 +82,33 @@ test("an undo through Discord is posted as before", async (t) => {
   assert.deepStrictEqual(Object.keys(ix.replies[0]), ["content", "files"]);
   assert.strictEqual(ix.replies[0].content, UNDONE);
 });
+
+test("the board shown after an undo is the image its move first had, marks and all", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  const theme = util.getTheme({ channel });
+  await h.play(channel, ["a1"]);
+  // As handleMove draws it: the move played from the position before
+  const played = util.drawBoard(util.getGameData({ channel }), theme, "e5!");
+  await h.play(channel, ["e5!", "b1"]);
+  await undo.execute(h.interaction(channel, ann()));
+
+  const game = util.getGameData({ channel });
+  assert.strictEqual(game.hl, "e5!");
+  const shown = util.drawBoard(game, theme);
+  assert.ok(shown.toBuffer().equals(played.toBuffer()));
+  assert.strictEqual(shown.filename, played.filename);
+  assert.strictEqual(shown.id, played.id);
+  // The position alone, as it used to be drawn, has no mark
+  const { before, ...alone } = game;
+  assert.ok(!util.drawBoard(alone, theme).toBuffer().equals(shown.toBuffer()));
+  // Never stored with the game
+  const stored = JSON.parse(
+    fs.readFileSync(
+      require("path").join(paths.channelDir(channel.id), "meta", "game.json"),
+      "utf8",
+    ),
+  );
+  assert.ok(!("before" in stored));
+});

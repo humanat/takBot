@@ -10,7 +10,7 @@ const { emitGameChanged } = require("./events");
 
 // Constants
 // Board position fields getGameData derives from the tps files; never stored.
-const DERIVED_GAME_FIELDS = ["tps", "hl", "turnMarker", "moveNumber"];
+const DERIVED_GAME_FIELDS = ["tps", "hl", "turnMarker", "moveNumber", "before"];
 const DELETE_TIMER_MS = 864e5;
 // When the bot restarts and finds an inactive reminder that came due while it
 // was offline, wait this base delay (plus a random stagger) before firing,
@@ -481,8 +481,14 @@ module.exports = {
 
       // Get the latest board state
       if (fs.existsSync(tpsDir)) {
-        const filename = getLastFilename(msg);
-        [data.tps, data.hl] = fs.readFileSync(filename, "utf8").split("\n");
+        const files = fs.readdirSync(tpsDir).sort();
+        const read = (file) =>
+          fs.readFileSync(path.join(tpsDir, file), "utf8").split("\n");
+        [data.tps, data.hl] = read(files[files.length - 1]);
+        // The position the last move was played from, to draw it as played
+        if (data.hl && files.length > 1) {
+          [data.before] = read(files[files.length - 2]);
+        }
         const parsedTPS = parseTPS(data.tps);
         data.turnMarker = String(parsedTPS.player);
         data.moveNumber = Number(parsedTPS.linenum);
@@ -602,6 +608,27 @@ module.exports = {
   },
 
   drawBoard(gameData, theme, ply) {
+    // The current position, shown again (after an undo, or by /redraw), is
+    // drawn as its last move was: played from the position before, so the
+    // image has that move's marks ("!", "?") as it first did
+    if (!ply && gameData.hl && gameData.before) {
+      try {
+        const before = parseTPS(gameData.before);
+        const { before: _, hl, ...rest } = gameData;
+        return module.exports.drawBoard(
+          {
+            ...rest,
+            tps: gameData.before,
+            turnMarker: String(before.player),
+            moveNumber: Number(before.linenum),
+          },
+          theme,
+          hl,
+        );
+      } catch (err) {
+        // A position file that doesn't lead here: draw the position alone
+      }
+    }
     let moveNumber = gameData.moveNumber;
     if (!ply && gameData.hl && gameData.turnMarker === "1") {
       moveNumber -= 1;
