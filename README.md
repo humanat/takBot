@@ -28,7 +28,9 @@
 
 ## Open games
 
-`/tak` without an opponent posts an open game that anyone can join with its button. takBot needs the Manage Threads and Posts permission in that channel, to remove the game's thread if adding a player fails. Run `node deploy-commands` again after updating, or Discord keeps requiring an opponent.
+`/tak` without an opponent posts an open game that anyone can join with its button. Where open games are posted, takBot needs these permissions: View Channel, Send Messages, Read Message History (to find an open game's message again), Create Public Threads and Manage Threads and Posts (to remove the game's thread if adding a player fails). A moderator who deletes an open game's message removes the game everywhere. Run `node deploy-commands` again after updating, or Discord keeps requiring an opponent.
+
+takBot keeps its open games in `data/seeks.json`. It writes `seeks.json.tmp` beside it first, and renames a file it can't read to `seeks.json.unreadable-<time>`, then carries on with no open games.
 
 ## Mirror
 
@@ -36,14 +38,14 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 
 - `projectId`: the Firebase project.
 - `credentials`: the absolute path of a service account key file. Keep the key outside the checkout.
-- `collectionPrefix`: put before the collection's name, `gamesPublic`. Required: `""` is production's, and staging uses `staging_`. Two bots sharing a collection only touch each other's games if they also list the same server in `guilds`: each then removes that server's ongoing games it has no files for.
+- `collectionPrefix`: put before the collection's name, `gamesPublic`. Required: `""` is production's, and staging uses `staging_`. Two bots sharing a collection only touch each other's games if they also list the same server in `guilds`: each then removes that server's ongoing games and open games it has no files for.
 - `appUrl`: where PTN Ninja is, for the links takBot posts. An `http://` or `https://` URL, or `null` for no links.
 - `guilds`: the servers whose games are mirrored, by guild ID. A server's `homeChannelId`, a channel ID as a string of digits, is optional; replace the template's zeros with it, or remove it. It's the channel where takBot makes the thread for a game started from PTN Ninja.
 - `chat`: whether takBot mirrors the chat of a mirrored game's thread. `true` if left out.
 - `seeks`: whether takBot mirrors open games into the `seeks` collection, under the same prefix, for PTN Ninja to list. `true` if left out.
 - `requests`: whether takBot acts on the requests PTN Ninja makes for players (moves, undos, draws, resignations, rematches and new games), in the `requests` collection under the same prefix. `true` if left out.
 
-Each open game posted in a listed server is mirrored while anyone can join it, unless it's blind or the channel it's in isn't visible to everyone. A joined one is marked with the game and who joined, and deleted about an hour later.
+Each open game posted in a listed server is mirrored while anyone can join it, unless it's blind or the channel it's in isn't visible to everyone. A joined one is marked with the game and who joined, and deleted one to two hours later. Setting `seeks` to `false`, or removing a server from `guilds`, leaves the documents already written, to delete by hand.
 
 Each player of a mirrored game also gets a public profile (name and avatar) in the `profiles` collection, under the same prefix, by Discord ID.
 
@@ -69,7 +71,7 @@ Each Discord account can have at most five requests being handled at once. It ca
 
 A `newGame` with an opponent starts in a new thread of the home channel. If its `gameId` names a finished game, it starts in that game's thread instead, as `/tak` typed there would, so long as the last game there was between the same two players; otherwise it's rejected as `Game unavailable`. It goes to the home channel if the thread is gone. With no opponent, a `gameId` makes it an `Invalid request`.
 
-A request does nothing the member couldn't do in Discord. These are rejected as `Not allowed to post`:
+A request does nothing the member couldn't do in Discord, though the restrictions a server puts on `/tak` itself under Integrations aren't consulted. These are rejected as `Not allowed to post`:
 
 - `move` and `chat`, if the sender is timed out, or can't view the game's channel or thread or send messages there;
 - `undo`, `draw`, `rematch` and `newGame`, if the sender is timed out, or can't view the channel the game is or would be in or use slash commands there (for a thread, the channel it belongs to);
