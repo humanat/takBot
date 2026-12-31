@@ -131,6 +131,31 @@ test("/tak with no opponent tells the poster privately why it can't post", async
   assert.deepStrictEqual(seeks.all(), []);
 });
 
+test("/tak with no opponent is acknowledged before the seek is sent", async (t) => {
+  h.useTempRoot(t);
+  seeks.load();
+  const home = h.fakeChannel("500", "tak-challenges");
+  const ix = slash(home, { opponent: null });
+  const send = home.send;
+  let sending;
+  const reached = new Promise((resolve) => (sending = resolve));
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  home.send = async (payload) => {
+    sending();
+    await held;
+    return send(payload);
+  };
+  const done = tak.execute(ix, client);
+  await reached;
+  assert.strictEqual(ix.deferred, true);
+  assert.strictEqual(ix.ephemeral, true);
+  assert.deepStrictEqual(ix.replies, []);
+  release();
+  await done;
+  assert.strictEqual(ix.replies.length, 1);
+});
+
 test("/tak's opponent is optional", () => {
   const [opponent] = tak.data.toJSON().options;
   assert.strictEqual(opponent.name, "opponent");

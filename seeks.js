@@ -339,17 +339,22 @@ async function handleButton(interaction, client) {
     content: BUTTON_WORDING[error] || error,
     ephemeral: true,
   });
+  if (!action) return;
+  // Acknowledged first, as either can outlast Discord's 3 seconds
+  await interaction.deferUpdate();
+  let result;
   if (action === "join") {
-    // Acknowledged first, as starting a game can outlast Discord's 3 seconds
-    await interaction.deferUpdate();
-    const { error } = await join({ id, member: interaction.member, client });
-    if (error) await interaction.followUp(refusal(error));
-  } else if (action === "cancel") {
-    const memberId = interaction.user.id;
-    const { error } = await cancel({ id, memberId, client });
-    if (error) await interaction.reply(refusal(error));
-    else await interaction.deferUpdate();
+    // Its game is on the way, so it isn't gone yet. Read before joining, which
+    // claims the seek itself.
+    const isStarting = claimed.has(id) && seeks.has(id);
+    result = await join({ id, member: interaction.member, client });
+    if (isStarting && result.error === UNAVAILABLE) {
+      result = { error: "That game is being started." };
+    }
+  } else {
+    result = await cancel({ id, memberId: interaction.user.id, client });
   }
+  if (result.error) await interaction.followUp(refusal(result.error));
 }
 
 // Close every seek past its time. One whose game is being started is left: if

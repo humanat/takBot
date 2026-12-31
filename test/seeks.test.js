@@ -692,8 +692,9 @@ test("Cancel by someone else is refused privately, and the seek stays", async (t
   const world = setup(t);
   const { seek } = await world.post();
   assert.deepStrictEqual(await press(world, seek, "cancel", bob()), [
+    ["deferUpdate"],
     [
-      "reply",
+      "followUp",
       { content: "Only whoever posted it can cancel it.", ephemeral: true },
     ],
   ]);
@@ -709,8 +710,87 @@ test("Cancel by the poster closes the seek and only acknowledges", async (t) => 
   ]);
   assert.deepStrictEqual(seeks.all(), []);
   assert.deepStrictEqual(await press(world, seek, "cancel", alice()), [
-    ["reply", TAKEN],
+    ["deferUpdate"],
+    ["followUp", TAKEN],
   ]);
+});
+
+test("Cancel is acknowledged before the seek's message is edited", async (t) => {
+  const world = setup(t);
+  const { seek } = await world.post();
+  const message = await world.message(seek);
+  const edit = message.edit;
+  let editing;
+  const reached = new Promise((resolve) => (editing = resolve));
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  message.edit = async (options) => {
+    editing();
+    await held;
+    return edit(options);
+  };
+  const pressed = h.buttonInteraction(
+    world.home,
+    alice(),
+    `seek:cancel:${seek.id}`,
+    message,
+  );
+  const done = seeks.handleButton(pressed, world.client);
+  await reached;
+  assert.deepStrictEqual(pressed.calls, [["deferUpdate"]]);
+  release();
+  await done;
+  assert.deepStrictEqual(pressed.calls, [["deferUpdate"]]);
+});
+
+test("a Join while the seek's game is starting is told so privately", async (t) => {
+  const world = setup(t);
+  const { home, post } = world;
+  const { seek } = await post();
+  const create = home.threads.create;
+  let making;
+  const reached = new Promise((resolve) => (making = resolve));
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  home.threads.create = async (options) => {
+    making();
+    await held;
+    return create(options);
+  };
+  const first = press(world, seek, "join", bob());
+  await reached;
+  assert.deepStrictEqual(await press(world, seek, "join", cy()), [
+    ["deferUpdate"],
+    ["followUp", { content: "That game is being started.", ephemeral: true }],
+  ]);
+  // Requests word refusals by the reason, which stays
+  assert.deepStrictEqual(
+    await seeks.join({ id: seek.id, member: cy(), client: world.client }),
+    UNAVAILABLE,
+  );
+  release();
+  await first;
+  assert.strictEqual(home.createdThreads.length, 1);
+});
+
+test("a Join once the game is saved is told the seek is gone", async (t) => {
+  const world = setup(t);
+  const { seek } = await world.post();
+  const message = await world.message(seek);
+  let release;
+  let editing;
+  const reached = new Promise((resolve) => (editing = resolve));
+  message.edit = () => {
+    editing();
+    return new Promise((resolve) => (release = resolve));
+  };
+  const first = press(world, seek, "join", bob());
+  await reached;
+  const late = h.buttonInteraction(world.home, cy(), `seek:join:${seek.id}`);
+  await seeks.handleButton(late, world.client);
+  assert.deepStrictEqual(late.calls, [["deferUpdate"], ["followUp", TAKEN]]);
+  release();
+  await first;
 });
 
 test("an unknown button is ignored", async (t) => {
@@ -891,8 +971,8 @@ test("bot.js wires up seeks: buttons, deletions and start", async (t) => {
   world.channels.set("501", elsewhere);
   await post(OPTIONS, h.fakeMember("444", "Dee"), elsewhere);
 
-  // Loaded before anything can arrive
   seeks.drop(seek.id);
+  // Loaded before anything can arrive
   const load = t.mock.method(seeks, "load");
   const client = loadBot(t);
   assert.strictEqual(load.mock.callCount(), 1);

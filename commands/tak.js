@@ -101,15 +101,16 @@ function slashParams(options) {
 async function postOpenGame(interaction) {
   // Required here, as seeks.js requires this file
   const seeks = require("../seeks");
+  // Acknowledged first, as posting can outlast Discord's 3 seconds. The answer
+  // edits this reply: sendMessage would post it publicly.
+  await interaction.deferReply({ ephemeral: true });
   const { error, seek } = await seeks.post({
     channel: interaction.channel,
     member: interaction.member,
     params: slashParams(interaction.options),
   });
-  return sendMessage(
-    interaction,
+  return interaction.editReply(
     error || `Posted. Anyone can join it. ${seeks.messageUrl(seek)}`,
-    true,
   );
 }
 

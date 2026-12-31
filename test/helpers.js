@@ -167,6 +167,15 @@ function interaction(channel, member) {
       this.replies.push(payload);
       this.replied = true;
     },
+    // A deferred reply's visibility is settled here; editReply only fills it in
+    async deferReply({ ephemeral = false } = {}) {
+      this.deferred = true;
+      this.ephemeral = ephemeral;
+    },
+    async editReply(content) {
+      this.replies.push({ content, ephemeral: this.ephemeral });
+      this.replied = true;
+    },
     async fetchReply() {
       return {
         id: "r",
