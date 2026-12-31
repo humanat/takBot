@@ -23,6 +23,11 @@ const SEEK_TTL_MS = 6048e5; // 7 days
 const UNAVAILABLE = "Seek unavailable";
 const ALREADY_OPEN = "You already have an open game";
 const FAILED = "Something went wrong.";
+// What a button press is told, where the bare reason isn't worded for people
+const BUTTON_WORDING = {
+  [UNAVAILABLE]: "That game was already taken or is gone.",
+};
+const EXPIRY_CHECK_MS = 36e5; // 1 hour
 // Discord's answers that a channel or a message isn't there
 const GONE = [10003, 10008];
 const isGone = (err) => GONE.includes(err?.code);
@@ -326,6 +331,27 @@ async function cancel({ id, memberId, client }) {
   return {};
 }
 
+// A button on a seek's message was pressed. Other buttons are left alone.
+async function handleButton(interaction, client) {
+  const [, action, id] =
+    interaction.customId.match(/^seek:(join|cancel):(.+)$/) || [];
+  const refusal = (error) => ({
+    content: BUTTON_WORDING[error] || error,
+    ephemeral: true,
+  });
+  if (action === "join") {
+    // Acknowledged first, as starting a game can outlast Discord's 3 seconds
+    await interaction.deferUpdate();
+    const { error } = await join({ id, member: interaction.member, client });
+    if (error) await interaction.followUp(refusal(error));
+  } else if (action === "cancel") {
+    const memberId = interaction.user.id;
+    const { error } = await cancel({ id, memberId, client });
+    if (error) await interaction.reply(refusal(error));
+    else await interaction.deferUpdate();
+  }
+}
+
 // Close every seek past its time. One whose game is being started is left: if
 // that fails, the next call closes it. Called regularly, so it also retries a
 // save that failed: a seek still on disk would be back after a restart.
@@ -350,8 +376,48 @@ async function drop(id) {
   if (seek) remove(seek, "gone");
 }
 
+function messagesDeleted(messageIds) {
+  for (const messageId of messageIds) {
+    const seek = byMessage(messageId);
+    if (seek) drop(seek.id);
+  }
+}
+
+function channelDeleted(channelId) {
+  for (const seek of all()) {
+    if (seek.channelId === channelId) drop(seek.id);
+  }
+}
+
+// Forget the seeks nobody could join from their message: one deleted while
+// takBot was offline would block its poster until it expired
+async function dropStale(client) {
+  for (const { id, channelId, messageId } of all()) {
+    try {
+      const channel = await client.channels.fetch(channelId);
+      const message = await channel.messages.fetch(messageId);
+      if (!message.components.length) await drop(id);
+    } catch (err) {
+      if (isGone(err)) await drop(id);
+      else console.error(err);
+    }
+  }
+}
+
+// Once takBot is connected, and after load(): close what expired or went while
+// it was down, and go on expiring
+async function start(client) {
+  setInterval(
+    () => expire(client).catch(console.error),
+    EXPIRY_CHECK_MS,
+  ).unref();
+  await expire(client);
+  await dropStale(client);
+}
+
 module.exports = {
   SEEK_TTL_MS,
+  messageUrl,
   load,
   all,
   get,
@@ -363,4 +429,8 @@ module.exports = {
   expire,
   drop,
   components,
+  handleButton,
+  messagesDeleted,
+  channelDeleted,
+  start,
 };

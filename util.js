@@ -192,6 +192,13 @@ const PIECE_COUNTS = {
   7: [40, 2],
   8: [50, 2],
 };
+const OPENING_NAMES = {
+  swap: "Swap",
+  "no-swap": "No Swap",
+  "no-edge swap": "No-Edge Swap",
+  "double black stack": "Double Black Stack",
+};
+
 const REMINDER_SUMMARIES = {
   [-1]: "no reminders",
   1728e5: "reminder every 2 days",
@@ -202,6 +209,11 @@ const REMINDER_SUMMARIES = {
 // Exported functions
 
 module.exports = {
+  // What a channel is drawn in until it's given a theme
+  defaultTheme,
+  // /tak's openings, by stored value
+  OPENING_NAMES,
+
   createClient() {
     client = new Discord.Client({
       intents: [
@@ -272,14 +284,14 @@ module.exports = {
   },
 
   // A game's options in one line: the board size, then whatever differs from
-  // the defaults
+  // the defaults. Only safe on params prepareGame has accepted.
   gameSummary(params) {
     const { tps, komi, color, opening, inactiveInterval } = params;
     const size = (tps && parseTPS(tps).size) || params.size || 6;
     const parts = [`${size}x${size}`];
     if (komi) parts.push(`komi ${komi}`);
     if (color) parts.push(color);
-    if (opening && opening !== "swap") parts.push(opening);
+    if (opening && opening !== "swap") parts.push(OPENING_NAMES[opening]);
     if (tps) parts.push("custom position");
 
     const standard = PIECE_COUNTS[size];

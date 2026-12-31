@@ -8,6 +8,7 @@ const h = require("./helpers");
 
 const tak = require("../commands/tak");
 const resign = require("../commands/resign");
+const seeks = require("../seeks");
 const { createRemoteMessage } = require("../remote");
 
 const ann = () => h.fakeMember("111", "Ann");
@@ -80,12 +81,70 @@ const BAD_OPTIONS = [
   [{ komi: 5 }, "Invalid komi."],
   [{ opening: "x" }, "Invalid opening."],
   [{ theme: "{not json" }, "Invalid theme"],
-  [{ opponent: null }, "Invalid opponent"],
   [
     { opponent: { id: "999", displayName: "takBot" } },
     "Sorry, I don't know how to play yet. I just facilitate games. Challenge someone else!",
   ],
 ];
+
+test("/tak with no opponent posts an open game", async (t) => {
+  h.useTempRoot(t);
+  seeks.load();
+  const home = h.fakeChannel("500", "tak-challenges");
+  const ix = slash(home, { opponent: null, size: 5, komi: 2, color: 2 });
+  await tak.execute(ix, client);
+  const [seek] = seeks.all();
+  assert.deepStrictEqual(seek.params, { size: 5, komi: 2, color: "black" });
+  assert.strictEqual(seek.posterId, "111");
+  assert.strictEqual(home.sent.length, 1);
+  assert.strictEqual(
+    home.sent[0].content,
+    "Ann is looking for a game: 5x5, komi 2, black",
+  );
+  assert.deepStrictEqual(ix.replies, [
+    {
+      content: `Posted. Anyone can join it. https://discord.com/channels/g1/500/${seek.messageId}`,
+      ephemeral: true,
+    },
+  ]);
+  assert.strictEqual(home.createdThreads.length, 0);
+});
+
+test("/tak with no opponent tells the poster privately why it can't post", async (t) => {
+  h.useTempRoot(t);
+  seeks.load();
+  const thread = h.fakeChannel("600", "", { isThread: true });
+  const game = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(game);
+  const home = h.fakeChannel("500", "tak-challenges");
+  const cases = [
+    [thread, {}, "Post it in a regular channel"],
+    [game, {}, "Post it in a regular channel"],
+    [home, { size: 9 }, "Invalid board size."],
+  ];
+  for (const [channel, values, reply] of cases) {
+    const ix = slash(channel, { opponent: null, ...values });
+    await tak.execute(ix, client);
+    assert.deepStrictEqual(ix.replies, [{ content: reply, ephemeral: true }]);
+    assert.strictEqual(channel.sent.length, 0);
+  }
+  assert.deepStrictEqual(seeks.all(), []);
+});
+
+test("/tak's opponent is optional", () => {
+  const [opponent] = tak.data.toJSON().options;
+  assert.strictEqual(opponent.name, "opponent");
+  assert.strictEqual(opponent.required, false);
+});
+
+test("the usage guide fits in one message", () => {
+  const usage = fs.readFileSync(path.join(__dirname, "../USAGE.md"), "utf8");
+  assert.match(
+    usage,
+    /Leave out the opponent to post an open game that anyone can join\./,
+  );
+  assert.ok(usage.length <= 2000, `${usage.length}`);
+});
 
 test("/tak refuses bad options with a private reply", async (t) => {
   h.useTempRoot(t);
@@ -104,7 +163,9 @@ test("/tak refuses bad options with a private reply", async (t) => {
 test("prepareGame gives each bad option the reply /tak gives", (t) => {
   h.useTempRoot(t);
   t.mock.method(console, "log", () => {});
-  for (const [{ opponent, ...params }, reply] of BAD_OPTIONS) {
+  // /tak posts an open game instead, but a game still needs someone to play
+  const cases = [...BAD_OPTIONS, [{ opponent: null }, "Invalid opponent"]];
+  for (const [{ opponent, ...params }, reply] of cases) {
     const out = tak.prepareGame({
       starter: { id: "111", displayName: "Ann" },
       // Discord says of takBot that it is a bot
@@ -192,8 +253,11 @@ test("gameSummary lists only what isn't default", () => {
         inactiveInterval: 1728e5,
         blind: true,
       },
-      "5x5, komi -1.5, white, double black stack, custom position, 25 flats, 1 cap, reminder every 2 days, blind",
+      "5x5, komi -1.5, white, Double Black Stack, custom position, 25 flats, 1 cap, reminder every 2 days, blind",
     ],
+    // Openings are named as /tak's choices are
+    [{ opening: "no-swap" }, "6x6, No Swap"],
+    [{ opening: "no-edge swap" }, "6x6, No-Edge Swap"],
     // The position, not the size option, says how big the board is
     [{ tps: "x3/x3/x3 1 1" }, "3x3, custom position"],
     [{ caps: 2 }, "6x6, 30 flats, 2 caps"],

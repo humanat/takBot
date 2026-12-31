@@ -3,6 +3,7 @@ const fs = require("fs");
 const path = require("path");
 const auth = require("./auth.json");
 const { getRoot } = require("./paths");
+const seeks = require("./seeks");
 
 const {
   createClient,
@@ -38,6 +39,10 @@ for (const file of commandFiles) {
 }
 
 // Main code
+
+// Before logging in: a button or a /tak could arrive ahead of ClientReady, and a
+// seek posted then would be saved over the ones on disk
+seeks.load();
 
 client.on(Discord.Events.ClientReady, () => {
   console.log(`Logged in as ${client.user.tag}!`);
@@ -75,6 +80,10 @@ client.on(Discord.Events.ClientReady, () => {
   } catch (err) {
     console.error("The mirror didn't start:", err);
   }
+});
+
+client.on(Discord.Events.ClientReady, () => {
+  seeks.start(client).catch((err) => console.error(err));
 });
 
 client.on(Discord.Events.InteractionCreate, async (interaction) => {
@@ -118,6 +127,12 @@ client.on(Discord.Events.InteractionCreate, async (interaction) => {
         });
       }
     }
+  } else if (interaction.isButton()) {
+    try {
+      await seeks.handleButton(interaction, client);
+    } catch (error) {
+      console.error(error);
+    }
   }
 });
 
@@ -135,6 +150,16 @@ client.on(Discord.Events.MessageCreate, (msg) => {
 
 client.on(Discord.Events.ChannelDelete, removeChannelFolder);
 client.on(Discord.Events.ThreadDelete, removeChannelFolder);
+
+// A seek goes with its message
+client.on(Discord.Events.MessageDelete, ({ id }) =>
+  seeks.messagesDeleted([id]),
+);
+client.on(Discord.Events.MessageBulkDelete, (messages) =>
+  seeks.messagesDeleted([...messages.keys()]),
+);
+client.on(Discord.Events.ChannelDelete, ({ id }) => seeks.channelDeleted(id));
+client.on(Discord.Events.ThreadDelete, ({ id }) => seeks.channelDeleted(id));
 
 client.on(Discord.Events.Error, (error) => {
   console.log(`ERROR: ${error}`);

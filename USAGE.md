@@ -1,6 +1,6 @@
 # takBot
 
-Use `/tak @opponent` to start a new game. Options:
+Use `/tak @opponent` to start a new game. Leave out the opponent to post an open game that anyone can join. Options:
 
 - `size` _(default `6`):_ Board size
 - `komi` _(default `0`):_ Flat-score bonus for the second player

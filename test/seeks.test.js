@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
 const path = require("path");
+const Module = require("module");
+const { EventEmitter } = require("events");
 const { PermissionsBitField } = require("discord.js");
 const paths = require("../paths");
 const util = require("../util");
@@ -627,4 +629,304 @@ test("a seek in a channel @everyone can't view is marked not public", async (t) 
   assert.strictEqual(seek.isPublic, false);
   // The @everyone role has its guild's id
   assert.deepStrictEqual(asked, ["g1"]);
+});
+
+// A press of the seek's button, on the message it was posted as
+async function press(world, seek, action, member, module = seeks) {
+  const pressed = h.buttonInteraction(
+    world.home,
+    member,
+    `seek:${action}:${seek.id}`,
+    await world.message(seek),
+  );
+  await module.handleButton(pressed, world.client);
+  return pressed.calls;
+}
+
+const TAKEN = {
+  content: "That game was already taken or is gone.",
+  ephemeral: true,
+};
+
+test("Join is acknowledged before the game starts", async (t) => {
+  const world = setup(t);
+  const { home, post } = world;
+  const { seek } = await post();
+  const pressed = h.buttonInteraction(home, bob(), `seek:join:${seek.id}`);
+  const create = home.threads.create;
+  home.threads.create = (options) => {
+    pressed.calls.push(["thread"]);
+    return create(options);
+  };
+  await seeks.handleButton(pressed, world.client);
+  assert.deepStrictEqual(pressed.calls, [["deferUpdate"], ["thread"]]);
+  const [thread] = home.createdThreads;
+  assert.strictEqual(util.getGameData({ channel: thread }).player2Id, "222");
+});
+
+test("a Join that's too late is told so privately", async (t) => {
+  const world = setup(t);
+  const { home, post } = world;
+  const { seek } = await post();
+  await press(world, seek, "join", bob());
+  const [thread] = home.createdThreads;
+  const posted = [home.sent.length, thread.sent.length];
+  assert.deepStrictEqual(await press(world, seek, "join", cy()), [
+    ["deferUpdate"],
+    ["followUp", TAKEN],
+  ]);
+  assert.deepStrictEqual([home.sent.length, thread.sent.length], posted);
+  assert.strictEqual(home.createdThreads.length, 1);
+});
+
+test("the poster pressing Join is told privately it's their own", async (t) => {
+  const world = setup(t);
+  const { seek } = await world.post();
+  assert.deepStrictEqual(await press(world, seek, "join", alice()), [
+    ["deferUpdate"],
+    ["followUp", { content: "That's your own game", ephemeral: true }],
+  ]);
+});
+
+test("Cancel by someone else is refused privately, and the seek stays", async (t) => {
+  const world = setup(t);
+  const { seek } = await world.post();
+  assert.deepStrictEqual(await press(world, seek, "cancel", bob()), [
+    [
+      "reply",
+      { content: "Only whoever posted it can cancel it.", ephemeral: true },
+    ],
+  ]);
+  assert.strictEqual(seeks.get(seek.id), seek);
+  assert.strictEqual((await world.message(seek)).components.length, 1);
+});
+
+test("Cancel by the poster closes the seek and only acknowledges", async (t) => {
+  const world = setup(t);
+  const { seek } = await world.post();
+  assert.deepStrictEqual(await press(world, seek, "cancel", alice()), [
+    ["deferUpdate"],
+  ]);
+  assert.deepStrictEqual(seeks.all(), []);
+  assert.deepStrictEqual(await press(world, seek, "cancel", alice()), [
+    ["reply", TAKEN],
+  ]);
+});
+
+test("an unknown button is ignored", async (t) => {
+  const world = setup(t);
+  const { seek } = await world.post();
+  for (const id of ["other", `seek:take:${seek.id}`, `x:join:${seek.id}`]) {
+    const pressed = h.buttonInteraction(world.home, bob(), id);
+    await seeks.handleButton(pressed, world.client);
+    assert.deepStrictEqual(pressed.calls, []);
+  }
+  assert.strictEqual(seeks.get(seek.id), seek);
+});
+
+test("a deleted seek message drops the seek", async (t) => {
+  const world = setup(t);
+  const { home, kinds, post } = world;
+  const { seek } = await post();
+  const { seek: other } = await post(OPTIONS, bob());
+  const pressed = h.buttonInteraction(home, cy(), `seek:join:${seek.id}`);
+  seeks.messagesDeleted(["unrelated", seek.messageId]);
+  assert.deepStrictEqual(seeks.all(), [other]);
+  assert.deepStrictEqual(onDisk(), [other]);
+  assert.deepStrictEqual(kinds(), ["posted", "posted", "gone"]);
+  // A press sent before the message went
+  await seeks.handleButton(pressed, world.client);
+  assert.deepStrictEqual(pressed.calls, [["deferUpdate"], ["followUp", TAKEN]]);
+  assert.deepStrictEqual(home.createdThreads, []);
+});
+
+test("a deleted channel drops its seeks", async (t) => {
+  const { kinds, post } = setup(t);
+  const elsewhere = h.fakeChannel("501");
+  await post();
+  const { seek: other } = await post(OPTIONS, bob(), elsewhere);
+  seeks.channelDeleted("500");
+  assert.deepStrictEqual(seeks.all(), [other]);
+  assert.deepStrictEqual(kinds(), ["posted", "posted", "gone"]);
+});
+
+// Don't leave a real timer behind; returns those asked for
+function fakeIntervals(t) {
+  const intervals = [];
+  t.mock.method(global, "setInterval", (run, delay) => {
+    const interval = { run, delay, isUnrefed: false };
+    intervals.push(interval);
+    return { unref: () => (interval.isUnrefed = true) };
+  });
+  return intervals;
+}
+
+test("after a restart, the button on an old seek still works", async (t) => {
+  fakeIntervals(t);
+  const world = setup(t);
+  const { seek } = await world.post();
+  const fresh = restarted();
+  await fresh.start(world.client);
+  assert.deepStrictEqual(await press(world, seek, "join", bob(), fresh), [
+    ["deferUpdate"],
+  ]);
+  assert.strictEqual(world.home.createdThreads.length, 1);
+  assert.deepStrictEqual(onDisk(), []);
+});
+
+test("a seek that expired while takBot was down is closed at start", async (t) => {
+  fakeIntervals(t);
+  const world = setup(t);
+  const { seek } = await world.post();
+  t.mock.method(Date, "now", () => seek.expiresAt);
+  const fresh = restarted();
+  await fresh.start(world.client);
+  const { content, components } = await world.message(seek);
+  assert.strictEqual(content, "Alice's open game expired.");
+  assert.deepStrictEqual(components, []);
+  assert.deepStrictEqual(onDisk(), []);
+  assert.deepStrictEqual(await press(world, seek, "join", bob(), fresh), [
+    ["deferUpdate"],
+    ["followUp", TAKEN],
+  ]);
+});
+
+test("at start, a seek whose message can't be joined from is dropped", async (t) => {
+  for (const [name, lose] of [
+    ["message deleted", ({ home }) => home.messages.delete("1")],
+    ["channel deleted", ({ channels }) => channels.delete("500")],
+    [
+      "buttons gone",
+      async (world, seek) =>
+        (await world.message(seek)).edit({ components: [] }),
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      fakeIntervals(t);
+      const world = setup(t);
+      const { seek } = await world.post();
+      await lose(world, seek);
+      await seeks.start(world.client);
+      assert.deepStrictEqual(seeks.all(), []);
+      assert.deepStrictEqual(onDisk(), []);
+      assert.deepStrictEqual(world.kinds(), ["posted", "gone"]);
+      // and its poster can post again
+      assert.strictEqual(seeks.openFor("g1", "111"), undefined);
+    });
+  }
+});
+
+test("at start, a seek that can't be checked is kept, and the rest are checked", async (t) => {
+  fakeIntervals(t);
+  const world = setup(t);
+  const { home, client } = world;
+  const logged = t.mock.method(console, "error", () => {});
+  const { seek } = await world.post();
+  await world.post(OPTIONS, bob());
+  home.messages.delete("2");
+  const fetch = home.messages.fetch;
+  home.messages.fetch = async (id) => {
+    if (id === "1") throw h.discordError(50001);
+    return fetch(id);
+  };
+  await seeks.start(client);
+  assert.deepStrictEqual(seeks.all(), [seek]);
+  assert.strictEqual(logged.mock.callCount(), 1);
+});
+
+test("seeks expire hourly, on a timer that doesn't keep takBot up", async (t) => {
+  const intervals = fakeIntervals(t);
+  const world = setup(t);
+  await seeks.start(world.client);
+  assert.strictEqual(intervals.length, 1);
+  assert.strictEqual(intervals[0].delay, 36e5);
+  assert.strictEqual(intervals[0].isUnrefed, true);
+  const { seek } = await world.post();
+  t.mock.method(Date, "now", () => seek.expiresAt);
+  await intervals[0].run();
+  assert.deepStrictEqual(seeks.all(), []);
+});
+
+// bot.js with a stand-in client, which never logs in, and no token
+function loadBot(t) {
+  const client = Object.assign(new EventEmitter(), {
+    login() {},
+    user: { tag: "takBot" },
+  });
+  t.mock.method(util, "createClient", () => client);
+  const load = Module._load;
+  t.mock.method(Module, "_load", function (request, ...rest) {
+    if (request === "./auth.json") return {};
+    return load.call(this, request, ...rest);
+  });
+  t.mock.method(mirror, "start", () => {});
+  t.mock.method(console, "log", () => {});
+  const others = process.listeners("unhandledRejection");
+  t.after(() => {
+    for (const listener of process.listeners("unhandledRejection")) {
+      if (!others.includes(listener)) {
+        process.off("unhandledRejection", listener);
+      }
+    }
+    delete require.cache[require.resolve("../bot")];
+  });
+  require("../bot");
+  return client;
+}
+
+const interaction = (pressed) =>
+  Object.assign(pressed, {
+    isAutocomplete: () => false,
+    isChatInputCommand: () => false,
+  });
+
+test("bot.js wires up seeks: buttons, deletions and start", async (t) => {
+  const intervals = fakeIntervals(t);
+  const world = setup(t);
+  const { home, post, message } = world;
+  const { seek } = await post();
+  const { seek: second } = await post(OPTIONS, bob());
+  const { seek: third } = await post(OPTIONS, cy());
+  const elsewhere = h.fakeChannel("501");
+  world.channels.set("501", elsewhere);
+  await post(OPTIONS, h.fakeMember("444", "Dee"), elsewhere);
+
+  // Loaded before anything can arrive
+  seeks.drop(seek.id);
+  const load = t.mock.method(seeks, "load");
+  const client = loadBot(t);
+  assert.strictEqual(load.mock.callCount(), 1);
+
+  const events = require("discord.js").Events;
+  client.emit(events.ClientReady);
+  await new Promise(setImmediate);
+  assert.strictEqual(intervals.length, 1);
+
+  client.emit(events.MessageDelete, { id: second.messageId });
+  assert.strictEqual(seeks.get(second.id), undefined);
+  client.emit(
+    events.MessageBulkDelete,
+    new Map([[third.messageId, { id: third.messageId }]]),
+  );
+  assert.strictEqual(seeks.get(third.id), undefined);
+  client.emit(events.ChannelDelete, elsewhere);
+  assert.strictEqual(seeks.all().length, 0);
+
+  const { seek: last } = await post();
+  const pressed = interaction(
+    h.buttonInteraction(home, bob(), `seek:join:${last.id}`),
+  );
+  client.channels = world.client.channels;
+  const [listener] = client.listeners(events.InteractionCreate);
+  await listener(pressed);
+  assert.deepStrictEqual(pressed.calls, [["deferUpdate"]]);
+  assert.strictEqual((await message(last)).components.length, 0);
+
+  const other = interaction(h.buttonInteraction(home, bob(), "other"));
+  await listener(other);
+  assert.deepStrictEqual(other.calls, []);
+
+  const { seek: again } = await post();
+  client.emit(events.ThreadDelete, home);
+  assert.strictEqual(seeks.get(again.id), undefined);
 });

@@ -5,6 +5,7 @@ const {
   appName,
   clearDeleteTimer,
   createPtnFile,
+  defaultTheme,
   drawBoard,
   getBoardPrefs,
   getGameData,
@@ -12,6 +13,7 @@ const {
   getTurnMessage,
   isGameChannel,
   isGameOngoing,
+  OPENING_NAMES,
   remotePost,
   saveGameData,
   sendMessage,
@@ -69,6 +71,48 @@ function opponentFault(opponent, isBot) {
   if (isBot) return BOT_OPPONENT_MESSAGE;
 }
 
+// The game's options as given to the slash command
+function slashParams(options) {
+  const color = options.getInteger("color");
+  return {
+    color: color === 1 ? "white" : color === 2 ? "black" : undefined,
+    tps: options.getString("tps"),
+    size: options.getInteger("size"),
+    komi: options.getNumber("komi"),
+    opening: options.getString("opening"),
+    caps: options.getInteger("caps"),
+    flats: options.getInteger("flats"),
+    caps1: options.getInteger("caps1"),
+    flats1: options.getInteger("flats1"),
+    caps2: options.getInteger("caps2"),
+    flats2: options.getInteger("flats2"),
+    inactiveInterval: options.getInteger("inactive-interval"),
+    theme: options.getString("theme"),
+    flatCounts: options.getBoolean("flat-counts"),
+    stackCounts: options.getBoolean("stack-counts"),
+    showRoads: options.getBoolean("road-connections"),
+    highlight: options.getString("highlight"),
+    scratchboard: options.getBoolean("scratchboard"),
+    blind: options.getBoolean("blind"),
+  };
+}
+
+// /tak without an opponent: a game anyone can join
+async function postOpenGame(interaction) {
+  // Required here, as seeks.js requires this file
+  const seeks = require("../seeks");
+  const { error, seek } = await seeks.post({
+    channel: interaction.channel,
+    member: interaction.member,
+    params: slashParams(interaction.options),
+  });
+  return sendMessage(
+    interaction,
+    error || `Posted. Anyone can join it. ${seeks.messageUrl(seek)}`,
+    true,
+  );
+}
+
 // The name of the first invalid option in params, if any
 function invalidOption(params) {
   const komi = params.komi;
@@ -83,12 +127,11 @@ function invalidOption(params) {
 module.exports = {
   data: new SlashCommandBuilder()
     .setName("tak")
-    .setDescription("Begin a game of Tak against the specified opponent.")
+    .setDescription("Begin a game of Tak, or post one that anyone can join.")
     .addUserOption((option) =>
       option
         .setName("opponent")
-        .setDescription("Your opponent")
-        .setRequired(true),
+        .setDescription("Your opponent (leave out to post an open game)"),
     )
     .addIntegerOption((option) =>
       option
@@ -146,10 +189,10 @@ module.exports = {
         .setName("opening")
         .setDescription("Opening variation (Swap)")
         .addChoices(
-          { name: "Swap", value: "swap" },
-          { name: "No Swap", value: "no-swap" },
-          { name: "No-Edge Swap", value: "no-edge swap" },
-          { name: "Double Black Stack", value: "double black stack" },
+          ...Object.entries(OPENING_NAMES).map(([value, name]) => ({
+            name,
+            value,
+          })),
         ),
     )
     .addIntegerOption((option) =>
@@ -250,34 +293,13 @@ module.exports = {
     const options = interaction.options;
     const opponent = options.getUser("opponent");
     if (!opponent) {
-      return sendMessage(interaction, "Invalid opponent", true);
+      return postOpenGame(interaction);
     } else if (isGameOngoing(interaction)) {
       return sendMessage(interaction, "There's a game in progress!", true);
     } else if (client.user.id === opponent.id) {
       return sendMessage(interaction, BOT_OPPONENT_MESSAGE, true);
     }
-    const color = options.getInteger("color");
-    return startGame(interaction, opponent, {
-      color: color === 1 ? "white" : color === 2 ? "black" : undefined,
-      tps: options.getString("tps"),
-      size: options.getInteger("size"),
-      komi: options.getNumber("komi"),
-      opening: options.getString("opening"),
-      caps: options.getInteger("caps"),
-      flats: options.getInteger("flats"),
-      caps1: options.getInteger("caps1"),
-      flats1: options.getInteger("flats1"),
-      caps2: options.getInteger("caps2"),
-      flats2: options.getInteger("flats2"),
-      inactiveInterval: options.getInteger("inactive-interval"),
-      theme: options.getString("theme"),
-      flatCounts: options.getBoolean("flat-counts"),
-      stackCounts: options.getBoolean("stack-counts"),
-      showRoads: options.getBoolean("road-connections"),
-      highlight: options.getString("highlight"),
-      scratchboard: options.getBoolean("scratchboard"),
-      blind: options.getBoolean("blind"),
-    });
+    return startGame(interaction, opponent, slashParams(options));
   },
   prepareGame,
   startGame,
@@ -288,14 +310,14 @@ module.exports = {
 // posting nothing, so that they can be checked long before it's started.
 // starter and opponent are { id, displayName }; previous is the data of the
 // channel's last game, if it had one, and channelTheme is the theme the
-// channel is drawn in. Returns { error } with the reply to give, or
-// { gameData, canvas, theme }.
+// channel is drawn in. An opponent with bot: true is refused. Returns { error }
+// with the reply to give, or { gameData, canvas, theme }.
 function prepareGame({
   starter,
   opponent,
   params,
   previous,
-  channelTheme = "discord",
+  channelTheme = defaultTheme,
 }) {
   const fault = opponentFault(opponent, opponent?.bot);
   if (fault) return { error: fault };
