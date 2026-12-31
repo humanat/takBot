@@ -1,14 +1,15 @@
 // Mirrors takBot's games into Firestore, in the background: each change, and
 // on startup everything there is. A job only names a game; what's written is
 // read from takBot's files when the job runs, so a late job writes the latest
-// state rather than an old one. Also mirrors the chat of games' channels, and
-// listens for the requests PTN Ninja makes.
+// state rather than an old one. Also mirrors the open games ("seeks") and the
+// chat of games' channels, and listens for the requests PTN Ninja makes.
 const fs = require("fs");
 const path = require("path");
 const { setImmediate: nextTurn } = require("timers/promises");
 const { Events } = require("discord.js");
 const { gameEvents } = require("../events");
 const paths = require("../paths");
+const seeks = require("../seeks");
 const {
   getGameData,
   isGameOngoing,
@@ -21,13 +22,15 @@ const { loadConfig } = require("./config");
 const { discordFile, readDiscordFile, resolveDiscord } = require("./discord");
 const profiles = require("./profiles");
 const { createQueue } = require("./queue");
-const { createHandler } = require("./requests");
+const { createHandler, GAME_PARAMS } = require("./requests");
 const { openStore } = require("./store");
 
 const DAY_MS = 24 * 60 * 60e3;
 // How long a finished request is kept, for the browser that made it
 const KEPT_MS = 3 * DAY_MS;
 const RELISTEN_MS = 60e3;
+// How long a joined seek is kept, for its poster's PTN Ninja to say who joined
+const JOINED_SEEK_MS = 60 * 60e3;
 
 // Bring one game's documents up to date with takBot's files. Rejects only
 // when the store does, so that only that is retried. onMovedOn is told when the
@@ -137,6 +140,125 @@ let lookUpChannel = null;
 // first post can link to the game. Does nothing when there's no mirror.
 async function prepareChannel(channelId) {
   await lookUpChannel?.(channelId);
+}
+
+// Whether a seek is one to show in PTN Ninja: one that everyone in a mirrored
+// server can see, and whose game wouldn't be hidden
+function isSeekMirrored(config, seek) {
+  return (
+    Object.hasOwn(config.guilds, seek.guildId) &&
+    !!seek.isPublic &&
+    !seek.params.blind
+  );
+}
+
+function seekDocument(seek) {
+  return {
+    discordId: seek.posterId,
+    name: seek.posterName,
+    avatar: seek.posterAvatar,
+    guildId: seek.guildId,
+    channelId: seek.channelId,
+    messageId: seek.messageId,
+    params: Object.fromEntries(
+      Object.entries(seek.params).filter(([key]) => GAME_PARAMS.includes(key)),
+    ),
+    status: "open",
+    createdAt: new Date(seek.createdAt),
+    expiresAt: new Date(seek.expiresAt),
+  };
+}
+
+// Mirrors the open games. A job carries its document, or null to delete it, as
+// takBot forgets a seek once it's joined; a newer job takes an older's place.
+function mirrorSeeks({
+  store,
+  config,
+  queue,
+  onError,
+  setTimeout = global.setTimeout,
+}) {
+  let isStopped = false;
+  let tidyTimer;
+  // The seeks that changed since the start, until it has matched up the rest
+  let changedIds = new Set();
+  // What idle() waits for
+  const busy = new Set();
+
+  function push(seekId, document) {
+    queue.push(`seek:${seekId}`, { seekId, document });
+  }
+
+  function changed({ seek, kind }) {
+    changedIds?.add(seek.id);
+    if (kind !== "posted" && kind !== "joined") return push(seek.id, null);
+    if (!isSeekMirrored(config, seek)) return;
+    const document = seekDocument(seek);
+    if (kind === "joined") {
+      Object.assign(document, {
+        status: "joined",
+        gameId: seek.gameId,
+        joinedName: seek.joinedName,
+        joinedAt: new Date(),
+      });
+    }
+    push(seek.id, document);
+  }
+
+  function track(work) {
+    const tracked = work()
+      .catch(onError)
+      .finally(() => busy.delete(tracked));
+    busy.add(tracked);
+  }
+
+  function tidy() {
+    if (isStopped) return;
+    tidyTimer = setTimeout(tidy, JOINED_SEEK_MS);
+    // Waiting is no reason to keep the process alive
+    tidyTimer?.unref?.();
+    const cutoff = new Date(Date.now() - JOINED_SEEK_MS);
+    track(async () => store.deleteSeeksJoinedBefore(cutoff));
+  }
+
+  // Write the seeks open now, and delete those stored as open that aren't: one
+  // may have gone while takBot wasn't running, or before its delete landed
+  async function catchUp() {
+    const open = seeks
+      .all()
+      .filter((seek) => seek.expiresAt > Date.now())
+      .filter((seek) => isSeekMirrored(config, seek));
+    open.forEach((seek) => push(seek.id, seekDocument(seek)));
+    const openIds = new Set(open.map(({ id }) => id));
+    try {
+      // Another server's seek may be another bot's, which isn't on this disk
+      const stored = await store.seekIds({
+        status: "open",
+        guildIds: Object.keys(config.guilds),
+      });
+      if (isStopped) return;
+      stored
+        .filter((id) => !openIds.has(id) && !changedIds.has(id))
+        .forEach((id) => push(id, null));
+    } finally {
+      changedIds = null;
+    }
+  }
+
+  gameEvents.on("seek", changed);
+  track(catchUp);
+  tidy();
+
+  return {
+    stop() {
+      isStopped = true;
+      clearTimeout(tidyTimer);
+      gameEvents.off("seek", changed);
+    },
+    async idle() {
+      while (busy.size) await Promise.all(busy);
+    },
+  };
 }
 
 // Carries out the requests PTN Ninja makes, and tidies the old ones away.
@@ -263,6 +385,11 @@ function start(
       await nextTurn();
       if (isStopped) return;
       if (job.isNext) return markNext(job.channelId);
+      if (job.seekId) {
+        return job.document
+          ? store.writeSeek(job.seekId, job.document)
+          : store.deleteSeek(job.seekId);
+      }
       await syncGame({ store, config, client, onError, onMovedOn }, job);
     },
     setTimeout,
@@ -352,6 +479,10 @@ function start(
   const caughtUp = catchUp().catch(() => {
     // onError threw, so there's nowhere left to report it
   });
+  const openGames =
+    config.seeks !== false
+      ? mirrorSeeks({ store, config, queue, onError, setTimeout })
+      : null;
   const requests =
     config.requests !== false
       ? listen({ store, config, client, chat, onError, setTimeout })
@@ -363,6 +494,7 @@ function start(
     stop() {
       isStopped = true;
       requests?.stop();
+      openGames?.stop();
       chat?.stop();
       listeners.forEach(([event, listener]) => client.off(event, listener));
       gameEvents.off("changed", changed);
@@ -376,6 +508,7 @@ function start(
       await caughtUp;
       // Before the jobs, as a request's action adds to them
       await requests?.idle();
+      await openGames?.idle();
       await queue.idle();
       await chatCaughtUp;
       await chat?.idle();

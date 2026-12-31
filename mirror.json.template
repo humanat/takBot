@@ -5,5 +5,6 @@
   "appUrl": "https://ptn.ninja",
   "requests": true,
   "chat": true,
+  "seeks": true,
   "guilds": { "your-guild-id": { "homeChannelId": "000000000000000000" } }
 }

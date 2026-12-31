@@ -3,7 +3,8 @@ const assert = require("node:assert");
 const { EventEmitter } = require("events");
 const fs = require("fs");
 const path = require("path");
-const { gameEvents, emitGameChanged } = require("../events");
+const { PermissionsBitField } = require("discord.js");
+const { gameEvents, emitGameChanged, emitSeekChanged } = require("../events");
 const paths = require("../paths");
 const util = require("../util");
 const h = require("./helpers");
@@ -16,11 +17,17 @@ const rematch = require("../commands/rematch");
 const end = require("../commands/end");
 const { buildGame } = require("../mirror/build");
 const mirrorModule = require("../mirror/index");
+const seeks = require("../seeks");
 
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
-// Requests are off, but for the tests of them at the end
-const config = { guilds: { g1: {} }, requests: false, chat: false };
+// Requests and seeks are off, but for the tests of them at the end
+const config = {
+  guilds: { g1: {} },
+  requests: false,
+  chat: false,
+  seeks: false,
+};
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 // Records its calls as [method, gameId, documents]
@@ -800,7 +807,7 @@ function startListening(t, overrides = {}) {
     ...overrides,
   });
   const mirror = mirrorModule.start(fakeClient(), {
-    config: { guilds: { g1: {} }, requests: true, chat: false },
+    config: { ...config, requests: true },
     store,
     log: () => {},
     onError: (err) => errors.push(err.message),
@@ -1166,4 +1173,278 @@ test("stopping doesn't wait for the chat's retries", async (t) => {
   });
   await settle();
   assert.strictEqual(mirror.stop(), undefined);
+});
+
+const HOUR = 60 * 60e3;
+const seekConfig = { ...config, seeks: true };
+
+// Keeps the seek documents as the real store does. `overrides` may fail a call.
+function seekStore(documents = {}, overrides = {}) {
+  const docs = new Map(Object.entries(documents));
+  const cutoffs = [];
+  return Object.assign(fakeStore(), {
+    docs,
+    cutoffs,
+    async writeSeek(id, doc) {
+      await overrides.writeSeek?.(id, doc);
+      docs.set(id, doc);
+    },
+    async deleteSeek(id) {
+      docs.delete(id);
+    },
+    async seekIds({ status, guildIds } = {}) {
+      await overrides.seekIds?.();
+      return [...docs]
+        .filter(([, doc]) => !status || doc.status === status)
+        .filter(([, doc]) => !guildIds || guildIds.includes(doc.guildId))
+        .map(([id]) => id);
+    },
+    async deleteSeeksJoinedBefore(date) {
+      cutoffs.push(date);
+      for (const [id, doc] of docs) {
+        if (doc.joinedAt < date) docs.delete(id);
+      }
+    },
+  });
+}
+
+function startSeekMirror(t, store = seekStore(), options = {}) {
+  const errors = [];
+  const timers = [];
+  const mirror = mirrorModule.start(fakeClient(), {
+    config: seekConfig,
+    store,
+    log: () => {},
+    onError: (err) => errors.push(err.message),
+    setTimeout: (callback, ms) => void timers.push({ callback, ms }),
+    ...options,
+  });
+  t.after(() => mirror.stop());
+  return { mirror, store, errors, timers };
+}
+
+// The seeks module with nothing open, and a channel to post in
+function seekWorld(t) {
+  h.useTempRoot(t);
+  seeks.load();
+  const home = h.fakeChannel("500", "tak-challenges");
+  home.guild = { members: { fetch: async () => ann() } };
+  const client = { channels: { fetch: async () => home } };
+  const post = async (params = { size: 5 }, member = ann()) =>
+    (await seeks.post({ channel: home, member, params })).seek;
+  return { home, client, post };
+}
+
+const seekDoc = (seek, params = { size: 5 }) => ({
+  discordId: seek.posterId,
+  name: seek.posterName,
+  avatar: seek.posterAvatar,
+  guildId: "g1",
+  channelId: "500",
+  messageId: seek.messageId,
+  params,
+  status: "open",
+  createdAt: new Date(seek.createdAt),
+  expiresAt: new Date(seek.expiresAt),
+});
+
+const madeSeek = (id, overrides = {}) => ({
+  id,
+  guildId: "g1",
+  channelId: "500",
+  messageId: "1",
+  posterId: "111",
+  posterName: "Ann",
+  posterAvatar: "111.png",
+  params: { size: 5 },
+  isPublic: true,
+  createdAt: Date.now(),
+  expiresAt: Date.now() + HOUR,
+  ...overrides,
+});
+
+test("a posted seek is mirrored; a blind or non-public one isn't", async (t) => {
+  const { home, post } = seekWorld(t);
+  const { mirror, store, errors } = startSeekMirror(t);
+  const seek = await post({
+    size: 6,
+    komi: 2,
+    color: "white",
+    theme: "classic",
+    blind: false,
+  });
+  await mirror.idle();
+  assert.deepStrictEqual(
+    [...store.docs],
+    [[seek.id, seekDoc(seek, { size: 6, komi: 2, color: "white" })]],
+  );
+
+  await post({ size: 5, blind: true }, bob());
+  home.permissionsFor = () => new PermissionsBitField();
+  await post({ size: 5 }, h.fakeMember("333", "Cy"));
+  // Nor one in a server that isn't mirrored
+  emitSeekChanged(madeSeek("elsewhere", { guildId: "g2" }), "posted");
+  await mirror.idle();
+  assert.deepStrictEqual([...store.docs.keys()], [seek.id]);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a joined seek says who joined and which game, then is deleted an hour on", async (t) => {
+  const { client, post } = seekWorld(t);
+  const { mirror, store, errors, timers } = startSeekMirror(t);
+  const seek = await post();
+  await mirror.idle();
+
+  const before = Date.now();
+  const { gameId } = await seeks.join({ id: seek.id, member: bob(), client });
+  await mirror.idle();
+  const doc = store.docs.get(seek.id);
+  assert.ok(doc.joinedAt >= before && doc.joinedAt <= new Date());
+  assert.deepStrictEqual(doc, {
+    ...seekDoc(seek),
+    status: "joined",
+    gameId,
+    joinedName: "Bob",
+    joinedAt: doc.joinedAt,
+  });
+
+  // At start, and every hour from then
+  assert.strictEqual(store.cutoffs.length, 1);
+  const hourly = timers.filter(({ ms }) => ms === HOUR);
+  assert.strictEqual(hourly.length, 1);
+  const now = doc.joinedAt.getTime() + HOUR + 1000;
+  t.mock.method(Date, "now", () => now);
+  hourly[0].callback();
+  await mirror.idle();
+  assert.strictEqual(store.cutoffs[1].getTime(), now - HOUR);
+  assert.deepStrictEqual([...store.docs], []);
+  assert.strictEqual(timers.filter(({ ms }) => ms === HOUR).length, 2);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("cancelled, expired and gone seeks are deleted", async (t) => {
+  seekWorld(t);
+  const { mirror, store, errors } = startSeekMirror(t);
+  for (const kind of ["cancelled", "expired", "gone"]) {
+    emitSeekChanged(madeSeek(kind), "posted");
+    await mirror.idle();
+    assert.ok(store.docs.has(kind));
+    emitSeekChanged(madeSeek(kind), kind);
+    await mirror.idle();
+    assert.deepStrictEqual([...store.docs], []);
+  }
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a seek joined after it was gone ends up joined", async (t) => {
+  seekWorld(t);
+  const { mirror, store } = startSeekMirror(t);
+  emitSeekChanged(madeSeek("s1"), "gone");
+  emitSeekChanged(madeSeek("s1", { gameId: "g", joinedName: "Bob" }), "joined");
+  await mirror.idle();
+  assert.strictEqual(store.docs.get("s1").status, "joined");
+});
+
+test("a failed seek write is retried with the newest state", async (t) => {
+  seekWorld(t);
+  let isOffline = true;
+  const store = seekStore(
+    {},
+    {
+      writeSeek() {
+        if (isOffline) throw new Error("offline");
+      },
+    },
+  );
+  const { mirror, errors, timers } = startSeekMirror(t, store);
+  emitSeekChanged(madeSeek("s1"), "posted");
+  await settle();
+  assert.deepStrictEqual(errors, ["offline"]);
+  emitSeekChanged(madeSeek("s1"), "cancelled");
+  isOffline = false;
+  timers.find(({ ms }) => ms === 5e3).callback();
+  await mirror.idle();
+  assert.deepStrictEqual([...store.docs], []);
+});
+
+test("at start, the mirror is made to match the seeks on disk", async (t) => {
+  const { post } = seekWorld(t);
+  const open = await post();
+  const blind = await post({ size: 5, blind: true }, bob());
+  const joined = { status: "joined", guildId: "g1", joinedAt: new Date() };
+  const old = { ...joined, joinedAt: new Date(Date.now() - 2 * HOUR) };
+  const stored = { status: "open", guildId: "g1" };
+  const store = seekStore({
+    stale: stored,
+    [blind.id]: stored,
+    joined,
+    old,
+    // Another bot's, whose seeks aren't on this disk
+    other: { status: "open", guildId: "g2" },
+  });
+  const { mirror, errors } = startSeekMirror(t, store);
+  await mirror.idle();
+  assert.deepStrictEqual(
+    [...store.docs.keys()].sort(),
+    [open.id, "joined", "other"].sort(),
+  );
+  assert.deepStrictEqual(store.docs.get(open.id), seekDoc(open));
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a seek changed while the start is checking isn't deleted", async (t) => {
+  seekWorld(t);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const store = seekStore({}, { seekIds: () => held });
+  const { mirror } = startSeekMirror(t, store);
+  emitSeekChanged(madeSeek("s1", { gameId: "g", joinedName: "Bob" }), "joined");
+  await settle();
+  // As the query might find it, from before the join was written
+  store.docs.set("s1", { ...store.docs.get("s1"), status: "open" });
+  release();
+  await mirror.idle();
+  assert.ok(store.docs.has("s1"));
+});
+
+test("a failed seek query or tidy is reported, and no more", async (t) => {
+  const { post } = seekWorld(t);
+  const open = await post();
+  const offline = async () => {
+    throw new Error("offline");
+  };
+  const store = seekStore({}, { seekIds: offline });
+  store.deleteSeeksJoinedBefore = offline;
+  const { mirror, errors } = startSeekMirror(t, store);
+  await mirror.idle();
+  assert.deepStrictEqual(errors, ["offline", "offline"]);
+  assert.ok(store.docs.has(open.id));
+});
+
+test("with seeks off, nothing is written", async (t) => {
+  const { post } = seekWorld(t);
+  await post();
+  const before = gameEvents.listenerCount("seek");
+  const store = seekStore({ stale: { status: "open", guildId: "g1" } });
+  const { mirror, errors, timers } = startSeekMirror(t, store, { config });
+  assert.strictEqual(gameEvents.listenerCount("seek"), before);
+  await post({ size: 5 }, bob());
+  await mirror.idle();
+  assert.deepStrictEqual([...store.docs.keys()], ["stale"]);
+  assert.deepStrictEqual(store.cutoffs, []);
+  assert.deepStrictEqual(timers, []);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("stopping ends the listening for seeks", async (t) => {
+  seekWorld(t);
+  const before = gameEvents.listenerCount("seek");
+  const { mirror, store, timers } = startSeekMirror(t);
+  assert.strictEqual(gameEvents.listenerCount("seek"), before + 1);
+  await mirror.idle();
+  mirror.stop();
+  assert.strictEqual(gameEvents.listenerCount("seek"), before);
+  timers.find(({ ms }) => ms === HOUR).callback();
+  await mirror.idle();
+  assert.strictEqual(store.cutoffs.length, 1);
 });

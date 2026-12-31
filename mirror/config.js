@@ -28,6 +28,7 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
     appUrl: null,
     requests: true,
     chat: true,
+    seeks: true,
     ...parsed,
   };
   if (typeof config.projectId !== "string" || !config.projectId) {
@@ -63,6 +64,9 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
   }
   if (typeof config.chat !== "boolean") {
     throw invalid("chat must be true or false");
+  }
+  if (typeof config.seeks !== "boolean") {
+    throw invalid("seeks must be true or false");
   }
   if (config.appUrl !== null) {
     if (

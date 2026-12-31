@@ -240,3 +240,49 @@ test("ongoingGames lists the unfinished games that have a channel", async () => 
     { gameId: "ongoing", channelId: "9", guildId: "g1" },
   ]);
 });
+
+test("seeks are written, listed and deleted under the prefix", async () => {
+  const store = openTestStore("k1_");
+  const collection = db.collection("k1_seeks");
+  const createdAt = new Date("2026-01-02T03:04:05.678Z");
+  const open = { status: "open", guildId: "g1", createdAt, name: "Ann" };
+  const joined = (joinedAt) => ({
+    ...open,
+    status: "joined",
+    gameId: "g",
+    joinedAt,
+  });
+  assert.deepStrictEqual(await store.seekIds(), []);
+
+  await store.writeSeek("open", { ...open, extra: true });
+  // Set, not merged
+  await store.writeSeek("open", open);
+  await store.writeSeek("other", { ...open, guildId: "g2" });
+  await store.writeSeek("old", joined(new Date("2026-01-02T00:00:00Z")));
+  await store.writeSeek("new", joined(new Date("2026-01-02T02:00:00Z")));
+
+  const stored = (await collection.doc("open").get()).data();
+  assert.deepStrictEqual(stored.createdAt.toDate(), createdAt);
+  assert.strictEqual(stored.createdAt.constructor.name, "Timestamp");
+  assert.strictEqual("extra" in stored, false);
+  assert.deepStrictEqual((await store.seekIds()).sort(), [
+    "new",
+    "old",
+    "open",
+    "other",
+  ]);
+  assert.deepStrictEqual(
+    await store.seekIds({ status: "open", guildIds: ["g1"] }),
+    ["open"],
+  );
+
+  await store.deleteSeeksJoinedBefore(new Date("2026-01-02T01:00:00Z"));
+  assert.deepStrictEqual((await store.seekIds()).sort(), [
+    "new",
+    "open",
+    "other",
+  ]);
+  await store.deleteSeek("open");
+  await store.deleteSeek("never-written");
+  assert.deepStrictEqual((await store.seekIds()).sort(), ["new", "other"]);
+});

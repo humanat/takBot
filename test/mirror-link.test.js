@@ -52,7 +52,7 @@ function useMirror(t, { guildId = "g1", ...overrides } = {}) {
     users: h.fakeUsers(),
   };
   mirror = mirrorModule.start(client, {
-    config: { ...config, chat: false, ...overrides },
+    config: { ...config, chat: false, seeks: false, ...overrides },
     store,
     log: () => {},
     onError: (err) => assert.fail(err),
@@ -169,7 +169,9 @@ test("an ongoing game with the scratch board off gets the live link", async (t) 
   const again = await playRematch(thread);
   const next = util.getGameData({ channel: thread }).gameId;
   assert.ok(
-    again.endsWith(`\n[Play or watch on PTN Ninja](<https://x.test/g/${next}>)`),
+    again.endsWith(
+      `\n[Play or watch on PTN Ninja](<https://x.test/g/${next}>)`,
+    ),
     again,
   );
 });

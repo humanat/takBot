@@ -90,6 +90,7 @@ function openStore(config) {
   const requests = () =>
     db.collection(`${config.collectionPrefix || ""}requests`);
   const chat = () => db.collection(`${config.collectionPrefix || ""}chat`);
+  const seeks = () => db.collection(`${config.collectionPrefix || ""}seeks`);
 
   function refs(gameId) {
     const game = db.collection(collection).doc(gameId);
@@ -240,6 +241,29 @@ function openStore(config) {
       });
       const ref = refs(gameId);
       await db.batch().delete(ref.root).delete(ref.game).commit();
+    },
+
+    // Set whole, as each write is all there is to say of a seek
+    async writeSeek(id, doc) {
+      await seeks().doc(id).set(doc);
+    },
+
+    async deleteSeek(id) {
+      await seeks().doc(id).delete();
+    },
+
+    // Every seek's id, or only those with the status and in the guilds given
+    async seekIds({ status, guildIds } = {}) {
+      const { docs } = await seeks().select("status", "guildId").get();
+      return docs
+        .filter((seek) => !status || seek.get("status") === status)
+        .filter((seek) => !guildIds || guildIds.includes(seek.get("guildId")))
+        .map(({ id }) => id);
+    },
+
+    // Only a joined seek has a joinedAt
+    async deleteSeeksJoinedBefore(date) {
+      await deleteAll(seeks().where("joinedAt", "<", date));
     },
 
     async writeChat(id, message) {

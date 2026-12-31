@@ -42,6 +42,7 @@ test("the optional settings have defaults", (t) => {
     appUrl: null,
     requests: true,
     chat: true,
+    seeks: true,
   });
 });
 
@@ -121,6 +122,7 @@ test("settings of the wrong kind are refused", (t) => {
     ["guilds", [null, "g1", ["g1"], 5]],
     ["requests", [null, "false", 0, {}]],
     ["chat", [null, "no", 0, {}]],
+    ["seeks", [null, "no", 0, {}]],
   ];
   for (const [key, values] of refused) {
     for (const value of values) {
@@ -191,6 +193,20 @@ test("chat that isn't true or false is refused", (t) => {
   );
   assert.throws(() => loadConfig(file), {
     message: "mirror.json: chat must be true or false",
+  });
+});
+
+test("seeks can be turned off, and only with true or false", (t) => {
+  const load = (seeks) =>
+    loadConfig(
+      configFile(
+        t,
+        `{ "projectId": "demo-takbot", "collectionPrefix": "", "seeks": ${seeks} }`,
+      ),
+    );
+  assert.strictEqual(load("false").seeks, false);
+  assert.throws(() => load('"no"'), {
+    message: "mirror.json: seeks must be true or false",
   });
 });
 

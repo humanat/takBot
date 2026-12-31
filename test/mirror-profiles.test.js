@@ -160,7 +160,12 @@ test("the mirror writes a game's players after the game", async (t) => {
       channels: { fetch: async () => ({ guildId: "g1", parentId: "p1" }) },
     },
     {
-      config: { guilds: { g1: {} }, requests: false, chat: false },
+      config: {
+        guilds: { g1: {} },
+        requests: false,
+        chat: false,
+        seeks: false,
+      },
       store: {
         collection: "t_gamesPublic",
         ongoingGames: async () => [],

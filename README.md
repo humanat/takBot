@@ -26,6 +26,10 @@
     4. Press the Copy button in the Scopes section
     5. Paste into a new browser tab
 
+## Open games
+
+`/tak` without an opponent posts an open game that anyone can join with its button. takBot needs the Manage Threads and Posts permission in that channel, to remove the game's thread if adding a player fails. Run `node deploy-commands` again after updating, or Discord keeps requiring an opponent.
+
 ## Mirror
 
 takBot can mirror its games into Firestore. It does so only when there is a `mirror.json` beside `bot.js`; without that file nothing changes. Copy `mirror.json.template` and fill it in:
@@ -36,7 +40,10 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 - `appUrl`: where PTN Ninja is, for the links takBot posts. An `http://` or `https://` URL, or `null` for no links.
 - `guilds`: the servers whose games are mirrored, by guild ID. A server's `homeChannelId`, a channel ID as a string of digits, is optional; replace the template's zeros with it, or remove it. It's the channel where takBot makes the thread for a game started from PTN Ninja.
 - `chat`: whether takBot mirrors the chat of a mirrored game's thread. `true` if left out.
+- `seeks`: whether takBot mirrors open games into the `seeks` collection, under the same prefix, for PTN Ninja to list. `true` if left out.
 - `requests`: whether takBot acts on the requests PTN Ninja makes for players (moves, undos, draws, resignations, rematches and new games), in the `requests` collection under the same prefix. `true` if left out.
+
+Each open game posted in a listed server is mirrored while anyone can join it, unless it's blind or the channel it's in isn't visible to everyone. A joined one is marked with the game and who joined, and deleted about an hour later.
 
 Each player of a mirrored game also gets a public profile (name and avatar) in the `profiles` collection, under the same prefix, by Discord ID.
 

@@ -489,4 +489,4 @@ function createHandler({
   return handle;
 }
 
-module.exports = { createHandler, MAX_AGE_MS };
+module.exports = { createHandler, GAME_PARAMS, MAX_AGE_MS };
