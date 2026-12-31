@@ -578,3 +578,22 @@ test("/tak's piece counts stop at 100 in Discord too", () => {
     Array(6).fill(100),
   );
 });
+
+test("/tak in a game's channel starts though it can't be renamed", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const first = h.seedGame(channel);
+  await resign.execute(h.interaction(channel, ann()));
+  const failure = h.discordError(50013);
+  channel.setName = async () => {
+    throw failure;
+  };
+  const { mock } = t.mock.method(console, "error", () => {});
+  await tak.execute(slash(channel, {}), client);
+  await new Promise(setImmediate);
+  assert.notStrictEqual(util.getGameData({ channel }).gameId, first.gameId);
+  assert.deepStrictEqual(
+    mock.calls.map((call) => call.arguments),
+    [[failure]],
+  );
+});

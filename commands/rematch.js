@@ -61,7 +61,10 @@ module.exports = {
     const gameId = createPtnFile(gameData);
     gameData.gameId = gameId;
 
-    interaction.channel.setName(`${gameData.player1}-🆚-${gameData.player2}`);
+    // Not waited for, as Discord can hold a rename back for minutes
+    interaction.channel
+      .setName(`${gameData.player1}-🆚-${gameData.player2}`)
+      .catch(console.error);
     // The move number is not stored with the game: a game started from a TPS
     // begins at that position's number, as /tak computes it.
     if (gameData.initialTPS) {

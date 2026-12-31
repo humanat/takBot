@@ -119,3 +119,21 @@ test("a rematch through Discord is posted as before", async (t) => {
   assert.deepStrictEqual(Object.keys(ix.replies[0]), ["content", "files"]);
   assert.strictEqual(ix.replies[0].content, FIRST_POST);
 });
+
+test("a rematch goes ahead though the channel can't be renamed", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  const first = await finishedGame(channel);
+  const failure = h.discordError(50013);
+  channel.setName = async () => {
+    throw failure;
+  };
+  const { mock } = t.mock.method(console, "error", () => {});
+  await rematch.execute(h.interaction(channel, ann()));
+  await new Promise(setImmediate);
+  assert.notStrictEqual(util.getGameData({ channel }).gameId, first.gameId);
+  assert.deepStrictEqual(
+    mock.calls.map((call) => call.arguments),
+    [[failure]],
+  );
+});

@@ -1448,3 +1448,17 @@ test("stopping ends the listening for seeks", async (t) => {
   await mirror.idle();
   assert.strictEqual(store.cutoffs.length, 1);
 });
+
+test("an error handler that throws is no unhandled failure of the seeks' work", async (t) => {
+  seekWorld(t);
+  const store = seekStore();
+  store.deleteSeeksJoinedBefore = async () => {
+    throw new Error("offline");
+  };
+  const { mirror } = startSeekMirror(t, store, {
+    onError() {
+      throw new Error("no logs");
+    },
+  });
+  await mirror.idle();
+});

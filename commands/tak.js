@@ -531,7 +531,8 @@ async function startGame(
     }
   } else {
     // Use existing channel
-    msg.channel.setName(channelName);
+    // Not waited for, as Discord can hold a rename back for minutes
+    msg.channel.setName(channelName).catch(console.error);
   }
 
   // Only now, so a thread that couldn't be made leaves no file behind

@@ -205,9 +205,17 @@ function mirrorSeeks({
     push(seek.id, document);
   }
 
+  function report(err) {
+    try {
+      onError(err);
+    } catch {
+      // Nowhere left to report it
+    }
+  }
+
   function track(work) {
     const tracked = work()
-      .catch(onError)
+      .catch(report)
       .finally(() => busy.delete(tracked));
     busy.add(tracked);
   }
