@@ -25,4 +25,15 @@ function resultsFile() {
   return path.join(root, "results.db");
 }
 
-module.exports = { setRoot, getRoot, channelDir, ptnFile, resultsFile };
+function seeksFile() {
+  return path.join(root, "data", "seeks.json");
+}
+
+module.exports = {
+  setRoot,
+  getRoot,
+  channelDir,
+  ptnFile,
+  resultsFile,
+  seeksFile,
+};

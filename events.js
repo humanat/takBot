@@ -21,4 +21,16 @@ function emitGameChanged(channelId, kind, gameId) {
   }
 }
 
-module.exports = { gameEvents, emitGameChanged };
+// Announce a change to an open game ("seek"), after it's saved. kind: "posted",
+// "joined", "cancelled", "expired" or "gone". A joined seek also carries the
+// new game's gameId and the joiner's joinedName. Its own event, as "changed" is
+// about a channel's game. A failing listener is treated as above.
+function emitSeekChanged(seek, kind) {
+  try {
+    gameEvents.emit("seek", { seek, kind });
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+module.exports = { gameEvents, emitGameChanged, emitSeekChanged };

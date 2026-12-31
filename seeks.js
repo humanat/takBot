@@ -1,0 +1,316 @@
+// Open games ("seeks"): each is a message in a channel that anyone can answer
+// to start a game with whoever posted it.
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  PermissionFlagsBits,
+} = require("discord.js");
+const paths = require("./paths");
+const { emitSeekChanged } = require("./events");
+const { createRemoteMessage, runRemote } = require("./remote");
+const {
+  BOT_OPPONENT_MESSAGE,
+  prepareGame,
+  startGame,
+} = require("./commands/tak");
+const { actorName, gameSummary, getTheme, isGameChannel } = require("./util");
+
+const SEEK_TTL_MS = 6048e5; // 7 days
+const UNAVAILABLE = "Seek unavailable";
+const ALREADY_OPEN = "You already have an open game";
+const FAILED = "Something went wrong.";
+// Discord's answers that a channel or a message isn't there
+const GONE = [10003, 10008];
+const isGone = (err) => GONE.includes(err?.code);
+
+// Every seek on disk, by id
+let seeks = new Map();
+// The ids of seeks whose game is being started. Only ever in memory, so that a
+// crash meanwhile leaves the seek open rather than taken by nobody.
+const claimed = new Set();
+// Who is having a seek posted, as guild:member
+const posting = new Set();
+
+const isExpired = (seek, now = Date.now()) => now >= seek.expiresAt;
+const escaped = (displayName) => actorName({ member: { displayName } });
+const messageUrl = ({ guildId, channelId, messageId }) =>
+  `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
+
+function load() {
+  seeks = new Map();
+  try {
+    const saved = JSON.parse(fs.readFileSync(paths.seeksFile(), "utf8"));
+    seeks = new Map(saved.map((seek) => [seek.id, seek]));
+  } catch (err) {
+    if (err.code !== "ENOENT") console.error(err);
+  }
+}
+
+// Written whole beside the file, then moved over it, so that a crash leaves
+// either the old seeks or the new ones. Returns whether it worked.
+function save() {
+  const file = paths.seeksFile();
+  const temporary = `${file}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(temporary, JSON.stringify(all()));
+    fs.renameSync(temporary, file);
+    return true;
+  } catch (err) {
+    console.error(err);
+    return false;
+  }
+}
+
+function all() {
+  return [...seeks.values()];
+}
+
+function get(id) {
+  return seeks.get(id);
+}
+
+function byMessage(messageId) {
+  return all().find((seek) => seek.messageId === messageId);
+}
+
+// The seek someone has open in a server, if any
+function openFor(guildId, posterId) {
+  return all().find(
+    (seek) =>
+      seek.guildId === guildId &&
+      seek.posterId === posterId &&
+      !isExpired(seek),
+  );
+}
+
+function components({ id }) {
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`seek:join:${id}`)
+        .setLabel("Join")
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`seek:cancel:${id}`)
+        .setLabel("Cancel")
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  ];
+}
+
+// What a seek's message becomes once it can't be joined
+const closed = (content) => ({
+  content,
+  components: [],
+  allowedMentions: { parse: [] },
+});
+
+// Never fails: the seek is already forgotten, so a button left on its message
+// only says so
+async function closeMessage(client, seek, content) {
+  try {
+    const channel = await client.channels.fetch(seek.channelId);
+    const message = await channel.messages.fetch(seek.messageId);
+    await message.edit(closed(content));
+  } catch (err) {
+    if (!isGone(err)) console.error(err);
+  }
+}
+
+// Forget a seek and say why. `extra` is what else the announcement tells.
+function remove(seek, kind, extra) {
+  seeks.delete(seek.id);
+  save();
+  emitSeekChanged({ ...seek, ...extra }, kind);
+}
+
+// `error` is worded for the poster. A second seek's links to the first, and
+// comes with the bare `reason` for callers that word refusals themselves.
+async function post({ channel, member, params }) {
+  // Only where joining makes a thread: elsewhere another game could take its
+  // place first
+  if (channel.isThread() || !channel.threads || isGameChannel({ channel })) {
+    return { error: "Post it in a regular channel" };
+  }
+  const { guildId } = channel;
+  const open = openFor(guildId, member.id);
+  if (open) {
+    return {
+      error: `${ALREADY_OPEN}: ${messageUrl(open)}`,
+      reason: ALREADY_OPEN,
+    };
+  }
+  const poster = `${guildId}:${member.id}`;
+  if (posting.has(poster)) return { error: ALREADY_OPEN, reason: ALREADY_OPEN };
+
+  // Whoever joins, the options must be ones a game can start with
+  const player = { id: member.id, displayName: member.displayName };
+  const { error } = prepareGame({
+    starter: player,
+    opponent: player,
+    params,
+    channelTheme: getTheme({ channel }),
+  });
+  if (error) return { error };
+
+  posting.add(poster);
+  try {
+    const createdAt = Date.now();
+    const seek = {
+      id: createdAt + crypto.randomBytes(2).toString("hex"),
+      guildId,
+      channelId: channel.id,
+      messageId: null,
+      posterId: member.id,
+      posterName: member.displayName,
+      posterAvatar: member.displayAvatarURL({ size: 128 }),
+      params: Object.fromEntries(
+        Object.entries(params).filter(([, value]) => value != null),
+      ),
+      // The @everyone role has its guild's id
+      isPublic: !!channel
+        .permissionsFor(guildId)
+        ?.has(PermissionFlagsBits.ViewChannel),
+      createdAt,
+      expiresAt: createdAt + SEEK_TTL_MS,
+    };
+    const name = escaped(seek.posterName);
+    const message = await channel.send({
+      content: `${name} is looking for a game: ${gameSummary(seek.params)}`,
+      components: components(seek),
+      allowedMentions: { parse: [] },
+    });
+    seek.messageId = message.id;
+    seeks.set(seek.id, seek);
+    if (!save()) {
+      // A restart would forget it
+      seeks.delete(seek.id);
+      await message.edit(closed(`${name}'s open game was cancelled.`));
+      return { error: FAILED };
+    }
+    emitSeekChanged(seek, "posted");
+    return { seek };
+  } catch (err) {
+    console.error(err);
+    return { error: FAILED };
+  } finally {
+    posting.delete(poster);
+  }
+}
+
+async function join({ id, member, client }) {
+  const seek = seeks.get(id);
+  if (!seek || claimed.has(id) || isExpired(seek)) {
+    return { error: UNAVAILABLE };
+  }
+  if (member.id === seek.posterId) return { error: "That's your own game" };
+  if (member.user?.bot) return { error: BOT_OPPONENT_MESSAGE };
+
+  // Before anything is awaited, so that of two joins at once one is first
+  claimed.add(id);
+  try {
+    return await startSeek(seek, member, client);
+  } finally {
+    claimed.delete(id);
+  }
+}
+
+// Start the game of a seek that is claimed for the member
+async function startSeek(seek, member, client) {
+  let channel;
+  try {
+    channel = await client.channels.fetch(seek.channelId);
+    // It may have been deleted while takBot was offline
+    await channel.messages.fetch(seek.messageId);
+  } catch (err) {
+    if (isGone(err)) {
+      await drop(seek.id);
+      return { error: UNAVAILABLE };
+    }
+    console.error(err);
+    if (!channel) return { error: FAILED };
+  }
+  // Or just now
+  if (!seeks.has(seek.id)) return { error: UNAVAILABLE };
+
+  const poster = {
+    id: seek.posterId,
+    displayName: seek.posterName,
+    user: { id: seek.posterId },
+  };
+  const joiner = escaped(member.displayName);
+  const { ok, error, gameId, channelId } = await runRemote(
+    (msg) =>
+      startGame(msg, member, seek.params, {
+        did: `was joined by ${joiner}.`,
+        alsoPing: [seek.posterId],
+      }),
+    createRemoteMessage({ channel, member: poster }),
+  );
+  if (!ok) return { error };
+
+  remove(seek, "joined", { gameId, joinedName: member.displayName });
+  await closeMessage(
+    client,
+    seek,
+    `${escaped(seek.posterName)} vs ${joiner}: <#${channelId}>`,
+  );
+  return { gameId, channelId };
+}
+
+async function cancel({ id, memberId, client }) {
+  const seek = seeks.get(id);
+  if (!seek || claimed.has(id)) return { error: UNAVAILABLE };
+  if (memberId !== seek.posterId) {
+    return { error: "Only whoever posted it can cancel it." };
+  }
+  remove(seek, "cancelled");
+  await closeMessage(
+    client,
+    seek,
+    `${escaped(seek.posterName)}'s open game was cancelled.`,
+  );
+  return {};
+}
+
+// Close every seek past its time. One whose game is being started is left: if
+// that fails, the next call closes it.
+async function expire(client, now = Date.now()) {
+  const due = all().filter(
+    (seek) => isExpired(seek, now) && !claimed.has(seek.id),
+  );
+  for (const seek of due) remove(seek, "expired");
+  for (const seek of due) {
+    await closeMessage(
+      client,
+      seek,
+      `${escaped(seek.posterName)}'s open game expired.`,
+    );
+  }
+}
+
+// Forget a seek whose message is gone
+async function drop(id) {
+  const seek = seeks.get(id);
+  if (seek) remove(seek, "gone");
+}
+
+module.exports = {
+  SEEK_TTL_MS,
+  load,
+  all,
+  get,
+  byMessage,
+  openFor,
+  post,
+  join,
+  cancel,
+  expire,
+  drop,
+  components,
+};

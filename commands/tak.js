@@ -281,6 +281,7 @@ module.exports = {
   },
   prepareGame,
   startGame,
+  BOT_OPPONENT_MESSAGE,
 };
 
 // Check a game's options and make all that starting it needs, writing and

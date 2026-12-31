@@ -1,6 +1,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { PermissionFlagsBits, PermissionsBitField } = require("discord.js");
 const paths = require("../paths");
 const util = require("../util");
 
@@ -22,13 +23,38 @@ function useTempRoot(t) {
 }
 
 function fakeMember(id, displayName) {
-  return { id, displayName, user: { id } };
+  return {
+    id,
+    displayName,
+    user: { id },
+    displayAvatarURL: ({ size }) => `${id}.png?size=${size}`,
+  };
 }
 
-function fakeChannel(id, name = "") {
+// An error as Discord's API gives one
+function discordError(code) {
+  return Object.assign(new Error(`Discord error ${code}`), { code });
+}
+
+function fakeChannel(id, name = "", { isThread = false } = {}) {
+  // What was sent, as Discord has it now
+  const messages = new Map();
   const channel = {
     id,
     name,
+    guildId: "g1",
+    isThread: () => isThread,
+    // Everyone can view it, unless a test says otherwise
+    permissionsFor: () =>
+      new PermissionsBitField([PermissionFlagsBits.ViewChannel]),
+    messages: {
+      async fetch(messageId) {
+        const message = messages.get(messageId);
+        if (!message) throw discordError(10008);
+        return message;
+      },
+      delete: (messageId) => messages.delete(messageId),
+    },
     sent: [],
     createdThreads: [],
     addedMembers: [],
@@ -44,15 +70,26 @@ function fakeChannel(id, name = "") {
               ...(content.allowedMentions && {
                 allowedMentions: content.allowedMentions,
               }),
+              ...(content.components && { components: content.components }),
             };
       channel.sent.push(entry);
-      return {
+      const message = {
         id: String(channel.sent.length),
         content: entry.content,
+        components: entry.components || [],
+        edits: [],
+        async edit(options) {
+          message.edits.push(options);
+          if (options.content != null) message.content = options.content;
+          if (options.components) message.components = options.components;
+          return message;
+        },
         async pin() {
           entry.pinned = true;
         },
       };
+      messages.set(message.id, message);
+      return message;
     },
     async setName(newName) {
       channel.name = newName;
@@ -62,6 +99,7 @@ function fakeChannel(id, name = "") {
         const thread = fakeChannel(
           `${id}-thread-${channel.createdThreads.length + 1}`,
           name,
+          { isThread: true },
         );
         channel.createdThreads.push(thread);
         return thread;
@@ -139,6 +177,37 @@ function interaction(channel, member) {
   };
 }
 
+// A press of a button on the message given. `calls` has each answer in order,
+// as [method, payload].
+function buttonInteraction(channel, member, customId, message) {
+  const calls = [];
+  const press = {
+    customId,
+    channel,
+    channelId: channel.id,
+    guildId: channel.guildId,
+    member,
+    user: member.user,
+    message,
+    replied: false,
+    deferred: false,
+    calls,
+    isButton: () => true,
+    async deferUpdate() {
+      calls.push(["deferUpdate"]);
+      press.deferred = true;
+    },
+    async reply(payload) {
+      calls.push(["reply", payload]);
+      press.replied = true;
+    },
+    async followUp(payload) {
+      calls.push(["followUp", payload]);
+    },
+  };
+  return press;
+}
+
 // The options of a slash command: each getter returns the value given under
 // that option's name, or null when it wasn't given.
 function options(values = {}) {
@@ -195,6 +264,8 @@ module.exports = {
   useTempRoot,
   fakeMember,
   fakeChannel,
+  discordError,
+  buttonInteraction,
   discordMessage,
   replyingMessage,
   interaction,
