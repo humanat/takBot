@@ -267,32 +267,36 @@ test("two joins at once start one game", async (t) => {
   assert.deepStrictEqual(await join(seek.id, cy()), UNAVAILABLE);
 });
 
-test("while a game is starting, nothing else can take, cancel or expire its seek", async (t) => {
-  const { home, client, kinds, post, join } = setup(t);
-  const { seek } = await post();
-  const create = home.threads.create;
-  let making;
-  const reached = new Promise((resolve) => (making = resolve));
-  let release;
-  const held = new Promise((resolve) => (release = resolve));
-  home.threads.create = async (options) => {
-    making();
-    await held;
-    return create(options);
-  };
-  const first = join(seek.id);
-  await reached;
-  assert.deepStrictEqual(await join(seek.id, cy()), UNAVAILABLE);
-  assert.deepStrictEqual(
-    await seeks.cancel({ id: seek.id, memberId: "111", client }),
-    UNAVAILABLE,
-  );
-  await seeks.expire(client, seek.expiresAt);
-  release();
-  assert.ok((await first).gameId);
-  assert.strictEqual(home.createdThreads.length, 1);
-  assert.deepStrictEqual(kinds(), ["posted", "joined"]);
-});
+test(
+  "while a game is starting, nothing else can take, cancel or expire its seek",
+  { timeout: 5000 },
+  async (t) => {
+    const { home, client, kinds, post, join } = setup(t);
+    const { seek } = await post();
+    const create = home.threads.create;
+    let making;
+    const reached = new Promise((resolve) => (making = resolve));
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    home.threads.create = async (options) => {
+      making();
+      await held;
+      return create(options);
+    };
+    const first = join(seek.id);
+    await reached;
+    assert.deepStrictEqual(await join(seek.id, cy()), UNAVAILABLE);
+    assert.deepStrictEqual(
+      await seeks.cancel({ id: seek.id, memberId: "111", client }),
+      UNAVAILABLE,
+    );
+    await seeks.expire(client, seek.expiresAt);
+    release();
+    assert.ok((await first).gameId);
+    assert.strictEqual(home.createdThreads.length, 1);
+    assert.deepStrictEqual(kinds(), ["posted", "joined"]);
+  },
+);
 
 test("a join that can't start leaves the seek open", async (t) => {
   const { home, kinds, post, join, message } = setup(t);
@@ -386,25 +390,29 @@ test("a poster who can't be looked up just now is still joined", async (t) => {
   assert.strictEqual(home.createdThreads[0].name, "Alice-🆚-Bob");
 });
 
-test("a seek is joined as soon as its game is saved", async (t) => {
-  const { home, kinds, post, join } = setup(t);
-  const { seek } = await post();
-  let release;
-  let waiting;
-  const reached = new Promise((resolve) => (waiting = resolve));
-  t.mock.method(mirror, "prepareChannel", () => {
-    waiting();
-    return new Promise((resolve) => (release = resolve));
-  });
-  const joined = join(seek.id);
-  await reached;
-  assert.deepStrictEqual(onDisk(), []);
-  assert.deepStrictEqual(kinds(), ["posted", "joined"]);
-  assert.ok(util.isGameOngoing({ channel: home.createdThreads[0] }));
-  release();
-  assert.ok((await joined).gameId);
-  assert.deepStrictEqual(kinds(), ["posted", "joined"]);
-});
+test(
+  "a seek is joined as soon as its game is saved",
+  { timeout: 5000 },
+  async (t) => {
+    const { home, kinds, post, join } = setup(t);
+    const { seek } = await post();
+    let release;
+    let waiting;
+    const reached = new Promise((resolve) => (waiting = resolve));
+    t.mock.method(mirror, "prepareChannel", () => {
+      waiting();
+      return new Promise((resolve) => (release = resolve));
+    });
+    const joined = join(seek.id);
+    await reached;
+    assert.deepStrictEqual(onDisk(), []);
+    assert.deepStrictEqual(kinds(), ["posted", "joined"]);
+    assert.ok(util.isGameOngoing({ channel: home.createdThreads[0] }));
+    release();
+    assert.ok((await joined).gameId);
+    assert.deepStrictEqual(kinds(), ["posted", "joined"]);
+  },
+);
 
 test("a seek whose message is deleted as its game starts is gone, then joined", async (t) => {
   const { home, events, kinds, post, join } = setup(t);
@@ -491,29 +499,33 @@ test("seeks survive a restart", async (t) => {
   assert.deepStrictEqual(onDisk(), []);
 });
 
-test("a crash while a game is starting leaves its seek to join or cancel", async (t) => {
-  const { client, home, post, join } = setup(t);
-  const { seek } = await post();
-  const create = home.threads.create;
-  let making;
-  const reached = new Promise((resolve) => (making = resolve));
-  // Never answered: the process dies here
-  home.threads.create = () => {
-    making();
-    return new Promise(() => {});
-  };
-  join(seek.id);
-  await reached;
-  home.threads.create = create;
-  assert.deepStrictEqual(onDisk(), [seek]);
-  assert.deepStrictEqual(
-    await restarted().cancel({ id: seek.id, memberId: "111", client }),
-    {},
-  );
-  fs.writeFileSync(paths.seeksFile(), JSON.stringify([seek]));
-  const out = await restarted().join({ id: seek.id, member: bob(), client });
-  assert.ok(out.gameId);
-});
+test(
+  "a crash while a game is starting leaves its seek to join or cancel",
+  { timeout: 5000 },
+  async (t) => {
+    const { client, home, post, join } = setup(t);
+    const { seek } = await post();
+    const create = home.threads.create;
+    let making;
+    const reached = new Promise((resolve) => (making = resolve));
+    // Never answered: the process dies here
+    home.threads.create = () => {
+      making();
+      return new Promise(() => {});
+    };
+    join(seek.id);
+    await reached;
+    home.threads.create = create;
+    assert.deepStrictEqual(onDisk(), [seek]);
+    assert.deepStrictEqual(
+      await restarted().cancel({ id: seek.id, memberId: "111", client }),
+      {},
+    );
+    fs.writeFileSync(paths.seeksFile(), JSON.stringify([seek]));
+    const out = await restarted().join({ id: seek.id, member: bob(), client });
+    assert.ok(out.gameId);
+  },
+);
 
 test("a write cut short leaves the seeks that were saved", async (t) => {
   const { post } = setup(t);
@@ -720,91 +732,103 @@ test("Cancel by the poster closes the seek and only acknowledges", async (t) => 
   ]);
 });
 
-test("Cancel is acknowledged before the seek's message is edited", async (t) => {
-  const world = setup(t);
-  const { seek } = await world.post();
-  const message = await world.message(seek);
-  const edit = message.edit;
-  let editing;
-  const reached = new Promise((resolve) => (editing = resolve));
-  let release;
-  const held = new Promise((resolve) => (release = resolve));
-  message.edit = async (options) => {
-    editing();
-    await held;
-    return edit(options);
-  };
-  const pressed = h.buttonInteraction(
-    world.home,
-    alice(),
-    `seek:cancel:${seek.id}`,
-    message,
-  );
-  const done = seeks.handleButton(pressed, world.client);
-  await reached;
-  assert.deepStrictEqual(pressed.calls, [["deferUpdate"]]);
-  release();
-  await done;
-  assert.deepStrictEqual(pressed.calls, [["deferUpdate"]]);
-});
+test(
+  "Cancel is acknowledged before the seek's message is edited",
+  { timeout: 5000 },
+  async (t) => {
+    const world = setup(t);
+    const { seek } = await world.post();
+    const message = await world.message(seek);
+    const edit = message.edit;
+    let editing;
+    const reached = new Promise((resolve) => (editing = resolve));
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    message.edit = async (options) => {
+      editing();
+      await held;
+      return edit(options);
+    };
+    const pressed = h.buttonInteraction(
+      world.home,
+      alice(),
+      `seek:cancel:${seek.id}`,
+      message,
+    );
+    const done = seeks.handleButton(pressed, world.client);
+    await reached;
+    assert.deepStrictEqual(pressed.calls, [["deferUpdate"]]);
+    release();
+    await done;
+    assert.deepStrictEqual(pressed.calls, [["deferUpdate"]]);
+  },
+);
 
-test("a Join while the seek's game is starting is told so privately", async (t) => {
-  const world = setup(t);
-  const { home, post } = world;
-  const { seek } = await post();
-  const create = home.threads.create;
-  let making;
-  const reached = new Promise((resolve) => (making = resolve));
-  let release;
-  const held = new Promise((resolve) => (release = resolve));
-  home.threads.create = async (options) => {
-    making();
-    await held;
-    return create(options);
-  };
-  const first = press(world, seek, "join", bob());
-  await reached;
-  assert.deepStrictEqual(await press(world, seek, "join", cy()), [
-    ["deferUpdate"],
-    ["followUp", STARTING],
-  ]);
-  assert.deepStrictEqual(await press(world, seek, "cancel", alice()), [
-    ["deferUpdate"],
-    ["followUp", STARTING],
-  ]);
-  // Requests word refusals by the reason, which stays
-  assert.deepStrictEqual(
-    await seeks.join({ id: seek.id, member: cy(), client: world.client }),
-    UNAVAILABLE,
-  );
-  release();
-  await first;
-  assert.strictEqual(home.createdThreads.length, 1);
-});
+test(
+  "a Join while the seek's game is starting is told so privately",
+  { timeout: 5000 },
+  async (t) => {
+    const world = setup(t);
+    const { home, post } = world;
+    const { seek } = await post();
+    const create = home.threads.create;
+    let making;
+    const reached = new Promise((resolve) => (making = resolve));
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    home.threads.create = async (options) => {
+      making();
+      await held;
+      return create(options);
+    };
+    const first = press(world, seek, "join", bob());
+    await reached;
+    assert.deepStrictEqual(await press(world, seek, "join", cy()), [
+      ["deferUpdate"],
+      ["followUp", STARTING],
+    ]);
+    assert.deepStrictEqual(await press(world, seek, "cancel", alice()), [
+      ["deferUpdate"],
+      ["followUp", STARTING],
+    ]);
+    // Requests word refusals by the reason, which stays
+    assert.deepStrictEqual(
+      await seeks.join({ id: seek.id, member: cy(), client: world.client }),
+      UNAVAILABLE,
+    );
+    release();
+    await first;
+    assert.strictEqual(home.createdThreads.length, 1);
+  },
+);
 
-test("a Join once the game is saved is told the seek is gone", async (t) => {
-  const world = setup(t);
-  const { seek } = await world.post();
-  const message = await world.message(seek);
-  let release;
-  let editing;
-  const reached = new Promise((resolve) => (editing = resolve));
-  message.edit = () => {
-    editing();
-    return new Promise((resolve) => (release = resolve));
-  };
-  const first = press(world, seek, "join", bob());
-  await reached;
-  const late = h.buttonInteraction(world.home, cy(), `seek:join:${seek.id}`);
-  await seeks.handleButton(late, world.client);
-  assert.deepStrictEqual(late.calls, [
-    ["deferUpdate"],
-    STRIPPED,
-    ["followUp", TAKEN],
-  ]);
-  release();
-  await first;
-});
+test(
+  "a Join once the game is saved is told the seek is gone",
+  { timeout: 5000 },
+  async (t) => {
+    const world = setup(t);
+    const { seek } = await world.post();
+    const message = await world.message(seek);
+    let release;
+    let editing;
+    const reached = new Promise((resolve) => (editing = resolve));
+    message.edit = () => {
+      editing();
+      return new Promise((resolve) => (release = resolve));
+    };
+    const first = press(world, seek, "join", bob());
+    await reached;
+    const late = h.buttonInteraction(world.home, cy(), `seek:join:${seek.id}`);
+    await seeks.handleButton(late, world.client);
+    assert.deepStrictEqual(late.calls, [
+      ["deferUpdate"],
+      STRIPPED,
+      ["followUp", TAKEN],
+    ]);
+    release();
+    await first;
+  },
+);
 
 test("a forgotten seek's buttons that can't be removed still get an answer", async (t) => {
   const world = setup(t);

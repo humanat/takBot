@@ -1282,6 +1282,8 @@ test("a posted seek is mirrored; a blind or non-public one isn't", async (t) => 
   await post({ size: 5, blind: true }, bob());
   home.permissionsFor = () => new PermissionsBitField();
   await post({ size: 5 }, h.fakeMember("333", "Cy"));
+  // All three are open, though only the first is mirrored
+  assert.strictEqual(seeks.all().length, 3);
   // Nor one in a server that isn't mirrored
   emitSeekChanged(madeSeek("elsewhere", { guildId: "g2" }), "posted");
   await mirror.idle();
@@ -1461,4 +1463,16 @@ test("an error handler that throws is no unhandled failure of the seeks' work", 
     },
   });
   await mirror.idle();
+});
+
+test("the seeks file beside the channels' folders is no error to the start's scan", async (t) => {
+  const { post } = seekWorld(t);
+  await post();
+  assert.ok(fs.existsSync(paths.seeksFile()));
+  const errors = [];
+  assert.deepStrictEqual(
+    mirrorModule.findGames((err) => errors.push(err)),
+    [],
+  );
+  assert.deepStrictEqual(errors, []);
 });

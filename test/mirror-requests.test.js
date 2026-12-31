@@ -1617,7 +1617,17 @@ test("the earlier game is marked as moved on", async (t) => {
 });
 
 for (const [what, arrange] of [
-  ["gone", (w) => w.channels.delete(THREAD)],
+  [
+    "gone",
+    (w) => {
+      const { fetch } = w.client.channels;
+      w.client.channels.fetch = async (id) => {
+        // Discord's "Unknown Channel"
+        if (id === THREAD) throw discordError(10003);
+        return fetch(id);
+      };
+    },
+  ],
   ["unknown", (w) => (w.store.gameChannel = async () => null)],
   [
     "in a server no longer listed",
@@ -1671,6 +1681,13 @@ for (const [what, extra, opponentId] of [
   });
 }
 
+test("one who isn't a player is told nothing of the game running there", async (t) => {
+  const world = setup(t);
+  const asCy = { uid: "u-cy", discordId: "333" };
+  await assertRejected(world, follow(world, asCy), "Game unavailable");
+  assert.strictEqual(world.channel.sent.length, 0);
+});
+
 test("a game whose thread takBot knows nothing of is unavailable", async (t) => {
   const world = await finishedSetup(t);
   util.cleanupFiles(THREAD, true);
@@ -1707,7 +1724,9 @@ test("a failed start leaves the finished game's thread as it was", async (t) => 
   assert.strictEqual(world.channel.sent.length, 0);
 });
 
-test("a new game waiting for its thread holds up none from the home channel", async (t) => {
+const waits =
+  "a new game waiting for its thread holds up none from the home channel";
+test(waits, { timeout: 5000 }, async (t) => {
   const world = setup(t);
   const send = world.channel.send;
   let release;
@@ -1986,7 +2005,7 @@ test("a chat refused for a locked thread doesn't count against the limit", async
   assert.strictEqual(answer(world, next.id).status, "done");
 });
 
-for (const type of ["move", "undo", "draw", "rematch"]) {
+for (const type of ["move", "undo", "draw", "rematch", "newGame"]) {
   test(`a ${type} in a thread whose parent can't be had is unavailable`, async (t) => {
     const { world, make } = await readyInThread(t, type);
     world.channel.parent = null;
