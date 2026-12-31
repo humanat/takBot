@@ -68,13 +68,13 @@ module.exports = {
         interaction,
         "",
         null,
-        "withdrew their draw offer.",
+        "withdrew the draw offer.",
       );
       return sendMessage(
         interaction,
         interaction.isRemote
           ? content.trim()
-          : `${actorName(interaction)} withdrew their draw offer.`,
+          : `${actorName(interaction)} withdrew the draw offer.`,
         false,
         options,
       );

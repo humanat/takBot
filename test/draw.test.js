@@ -149,7 +149,7 @@ test("asking again withdraws the offer, and it can be offered anew", async (t) =
   const ix = h.interaction(channel, ann());
   await draw.execute(ix);
   assert.deepStrictEqual(ix.replies, [
-    { content: "Ann withdrew their draw offer.", ephemeral: false },
+    { content: "Ann withdrew the draw offer.", ephemeral: false },
   ]);
   assert.ok(!("drawOffer" in util.getGameData({ channel })));
   assert.ok(!("drawOffer" in storedGame(channel)));
@@ -249,7 +249,7 @@ test("a remote withdrawal says who withdrew, and pings nobody", async (t) => {
   const result = await remoteDraw(channel, ann());
   assert.deepStrictEqual(result, { ok: true });
   assert.deepStrictEqual(channel.sent.at(-1), {
-    content: "Ann withdrew their draw offer.",
+    content: "Ann withdrew the draw offer.",
     files: [],
     pinned: false,
     allowedMentions: { users: [] },
