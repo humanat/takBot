@@ -9,7 +9,12 @@ const { setImmediate: nextTurn } = require("timers/promises");
 const { Events } = require("discord.js");
 const { gameEvents } = require("../events");
 const paths = require("../paths");
-const { getGameData, isGameOngoing, setLiveLink } = require("../util");
+const {
+  getGameData,
+  isGameOngoing,
+  setAppUrl,
+  setLiveLink,
+} = require("../util");
 const { buildGame, isHiddenWhileOngoing } = require("./build");
 const { createChat } = require("./chat");
 const { loadConfig } = require("./config");
@@ -317,6 +322,7 @@ function start(
   }
 
   lookUpChannel = (channelId) => resolveDiscord(client, channelId, onError);
+  setAppUrl(config.appUrl);
   if (config.appUrl) {
     setLiveLink((channelId, gameId) => appLink(config, channelId, gameId));
   }
@@ -362,6 +368,7 @@ function start(
       gameEvents.off("changed", changed);
       lookUpChannel = null;
       setLiveLink(null);
+      setAppUrl(null);
     },
     // Resolves once the start's catching up, every request being handled and
     // every job are done

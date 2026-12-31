@@ -278,3 +278,23 @@ test("a guild lookup that fails leaves the game to start without the link", asyn
   const { thread, post } = await start();
   assert.strictEqual(post, STARTED + turnMessage(thread));
 });
+
+test("a remote start links PTN Ninja to the app, with no preview", async (t) => {
+  useLink(t, null);
+  util.setAppUrl("https://x.test");
+  t.after(() => util.setAppUrl(null));
+  const { thread, post } = await start();
+  assert.strictEqual(
+    post,
+    "**Ann** started a game from [PTN Ninja](<https://x.test>). " +
+      turnMessage(thread),
+  );
+});
+
+test("a running mirror gives the app's address, and takes it back", async (t) => {
+  const mirror = useMirror(t);
+  assert.strictEqual(util.appName(), "[PTN Ninja](<https://x.test>)");
+  mirror.stop();
+  await mirror.idle();
+  assert.strictEqual(util.appName(), "PTN Ninja");
+});

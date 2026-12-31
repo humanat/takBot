@@ -180,6 +180,8 @@ Ply.prototype.toString = function () {
 
 // Set while a mirror is running, so messages can point at the game in the app
 let liveLinkFor = null;
+// The app's address, while a mirror with one is running
+let appUrl = null;
 
 // Exported functions
 
@@ -431,6 +433,16 @@ module.exports = {
 
   setLiveLink(fn) {
     liveLinkFor = fn;
+  },
+
+  setAppUrl(url) {
+    appUrl = url || null;
+  },
+
+  // "PTN Ninja", linked to the app where its address is known. The angle
+  // brackets keep Discord from adding a preview of the site.
+  appName() {
+    return appUrl ? `[PTN Ninja](<${appUrl}>)` : "PTN Ninja";
   },
 
   // The URL of the game as it's played, or "" when there's none

@@ -2,6 +2,7 @@ const { SlashCommandBuilder } = require("discord.js");
 const { emitGameChanged } = require("../events");
 const { parseTPS, parseTheme } = require("../TPS-Ninja/src");
 const {
+  appName,
   clearDeleteTimer,
   createPtnFile,
   drawBoard,
@@ -20,7 +21,7 @@ const {
   withLiveLink,
 } = require("../util");
 
-const STARTED = "started a game from PTN Ninja.";
+const started = () => `started a game from ${appName()}.`;
 
 // The most the first board post waits to learn the channel's guild
 const GUILD_LOOKUP_CAP_MS = 2000;
@@ -451,7 +452,7 @@ async function startGame(msg, opponent, params = {}) {
         msg,
         `<#${channel.id}>`,
         null,
-        STARTED,
+        started(),
       );
       await sendMessage(msg, content, false, options);
       await channel.members.add(player1.id);
@@ -488,7 +489,7 @@ async function startGame(msg, opponent, params = {}) {
     msg,
     message,
     gameData[`player${canvas.player}Id`],
-    STARTED,
+    started(),
   );
   sendPngToDiscord(destination, canvas, content, options);
 
