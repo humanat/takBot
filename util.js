@@ -464,7 +464,7 @@ module.exports = {
   // A game's first board post, followed by its live link if it has one
   withLiveLink(message, channelId, gameId) {
     const url = module.exports.liveLink(channelId, gameId);
-    return url ? `${message}\n[Watch live on PTN Ninja](<${url}>)` : message;
+    return url ? `${message}\n[Play or watch on PTN Ninja](<${url}>)` : message;
   },
 
   getGameData(msg) {

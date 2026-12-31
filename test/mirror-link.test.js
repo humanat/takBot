@@ -15,7 +15,7 @@ const mirrorModule = require("../mirror/index");
 const ann = () => h.fakeMember("111", "Ann");
 const bob = () => h.fakeMember("222", "Bob");
 const URL = "https://x.test/g/G";
-const WATCH = `\n[Watch live on PTN Ninja](<${URL}>)`;
+const WATCH = `\n[Play or watch on PTN Ninja](<${URL}>)`;
 const config = { appUrl: "https://x.test", guilds: { g1: {} } };
 // A remote start's first post says who started it
 const STARTED = "Ann started a game from PTN Ninja. ";
@@ -140,7 +140,7 @@ test("a mirrored game's new thread and /link point at the app", async (t) => {
   useMirror(t);
   const { thread, gameId, post } = await start();
   const url = `https://x.test/g/${gameId}`;
-  assert.ok(post.endsWith(`\n[Watch live on PTN Ninja](<${url}>)`), post);
+  assert.ok(post.endsWith(`\n[Play or watch on PTN Ninja](<${url}>)`), post);
   assert.strictEqual(await link(thread), `<${url}>`);
 });
 
@@ -152,7 +152,7 @@ for (const [what, options, params] of [
   test(`${what} gets no live link`, async (t) => {
     useMirror(t, options);
     const { thread, post } = await start(params);
-    assert.doesNotMatch(post, /Watch live/);
+    assert.doesNotMatch(post, /Play or watch/);
     assert.doesNotMatch(await link(thread), /x\.test/);
   });
 }
@@ -164,12 +164,12 @@ test("an ongoing game with the scratch board off gets the live link", async (t) 
   useMirror(t);
   const { thread, gameId, post } = await start({ scratchboard: false });
   const url = `https://x.test/g/${gameId}`;
-  assert.ok(post.endsWith(`\n[Watch live on PTN Ninja](<${url}>)`), post);
+  assert.ok(post.endsWith(`\n[Play or watch on PTN Ninja](<${url}>)`), post);
   assert.strictEqual(await link(thread), `<${url}>`);
   const again = await playRematch(thread);
   const next = util.getGameData({ channel: thread }).gameId;
   assert.ok(
-    again.endsWith(`\n[Watch live on PTN Ninja](<https://x.test/g/${next}>)`),
+    again.endsWith(`\n[Play or watch on PTN Ninja](<https://x.test/g/${next}>)`),
     again,
   );
 });
