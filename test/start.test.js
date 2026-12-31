@@ -271,30 +271,32 @@ test("a remote post pings each id once, the author only when asked", () => {
 
 test("the pointer to a new thread comes before the players are added for /tak, after for a remote start", async (t) => {
   for (const isRemote of [false, true]) {
-    h.useTempRoot(t);
-    const home = h.fakeChannel("500", "tak-challenges");
-    const order = [];
-    const create = home.threads.create;
-    home.threads.create = (options) => {
-      const thread = create(options);
-      thread.members.add = (id) => order.push(id);
-      return thread;
-    };
-    const msg = isRemote
-      ? createRemoteMessage({ channel: home, member: ann() })
-      : h.interaction(home, ann());
-    const target = isRemote ? home : msg;
-    const method = isRemote ? "send" : "reply";
-    const post = target[method];
-    target[method] = function (payload) {
-      order.push("pointer");
-      return post.call(this, payload);
-    };
-    await startGame(msg, bob(), { color: "white" });
-    assert.deepStrictEqual(
-      order,
-      isRemote ? ["111", "222", "pointer"] : ["pointer", "111", "222"],
-    );
+    await t.test(isRemote ? "remote" : "/tak", async (t) => {
+      h.useTempRoot(t);
+      const home = h.fakeChannel("500", "tak-challenges");
+      const order = [];
+      const create = home.threads.create;
+      home.threads.create = (options) => {
+        const thread = create(options);
+        thread.members.add = (id) => order.push(id);
+        return thread;
+      };
+      const msg = isRemote
+        ? createRemoteMessage({ channel: home, member: ann() })
+        : h.interaction(home, ann());
+      const target = isRemote ? home : msg;
+      const method = isRemote ? "send" : "reply";
+      const post = target[method];
+      target[method] = function (payload) {
+        order.push("pointer");
+        return post.call(this, payload);
+      };
+      await startGame(msg, bob(), { color: "white" });
+      assert.deepStrictEqual(
+        order,
+        isRemote ? ["111", "222", "pointer"] : ["pointer", "111", "222"],
+      );
+    });
   }
 });
 
