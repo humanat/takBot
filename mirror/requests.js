@@ -1,11 +1,13 @@
 // Carries out the requests PTN Ninja writes for a Discord-connected player,
 // each as that player would in the game's thread. A request is written by the
 // player's own browser, so nothing in it is trusted until checked here; who is
-// a player, whose turn it is and what is legal are the commands' to decide.
+// a player, whose turn it is and what is legal are the commands' to decide,
+// and who may join or cancel an open game ("seek") is the seeks module's.
 const fs = require("fs");
 const { PermissionFlagsBits } = require("discord.js");
 const util = require("../util");
 const paths = require("../paths");
+const seeks = require("../seeks");
 const { gameEvents } = require("../events");
 const { createRemoteMessage, runRemote } = require("../remote");
 const { startGame } = require("../commands/tak");
@@ -38,6 +40,13 @@ const MAX_TEXT_LENGTH = 2000;
 const SLOW_DOWN = "Slow down";
 const NO_CHAT = "Chat unavailable";
 const NOT_ALLOWED = "Not allowed to post";
+const NO_SEEK = "Seek unavailable";
+const MAX_SEEK_ID_LENGTH = 64;
+// The types made about a seek rather than a game
+const OF_SEEK = ["joinSeek", "cancelSeek"];
+// The types that share the gap between new games, and their line of work
+const STARTS = ["newGame", "joinSeek"];
+const IN_NEW_GAME_LINE = [...STARTS, "cancelSeek"];
 
 // Of a newGame payload, what is passed on to startGame
 const GAME_PARAMS = [
@@ -63,6 +72,16 @@ const GAME_PARAMS = [
 const isId = (id) => typeof id === "string" && /^\d+$/.test(id);
 const isPlyIndex = ({ plyIndex }) => Number.isInteger(plyIndex);
 
+// A new game against nobody in particular is a seek
+const postsSeek = ({ type, payload }) =>
+  type === "newGame" && payload.opponentId == null;
+
+const namesSeek = ({ seekId, ...rest }) =>
+  typeof seekId === "string" &&
+  seekId.length > 0 &&
+  seekId.length <= MAX_SEEK_ID_LENGTH &&
+  Object.keys(rest).length === 0;
+
 // What each type's payload must hold
 const PAYLOADS = {
   move: (payload) =>
@@ -78,14 +97,26 @@ const PAYLOADS = {
     const { length } = payload.text.trim();
     return length > 0 && length <= MAX_TEXT_LENGTH;
   },
+  joinSeek: namesSeek,
+  cancelSeek: namesSeek,
   newGame: (payload) =>
-    isId(payload.opponentId) &&
+    (payload.opponentId == null || isId(payload.opponentId)) &&
     GAME_PARAMS.every(
       (key) =>
         payload[key] == null ||
         ["string", "number", "boolean"].includes(typeof payload[key]),
     ),
 };
+
+// The options of a newGame payload that were given
+function gameParams(payload) {
+  const params = {};
+  for (const key of GAME_PARAMS) {
+    if (payload[key] != null) params[key] = payload[key];
+  }
+  if (params.color === "random") delete params.color;
+  return params;
+}
 
 // The types made against a position, which must still be the game's
 const AT_PLY = ["move", "undo", "draw", "resign"];
@@ -96,14 +127,8 @@ const ACTIONS = {
   draw: (msg) => draw.execute(msg),
   resign: (msg) => resign.execute(msg),
   rematch: (msg) => rematch.execute(msg),
-  newGame(msg, payload, opponent) {
-    const params = {};
-    for (const key of GAME_PARAMS) {
-      if (payload[key] != null) params[key] = payload[key];
-    }
-    if (params.color === "random") delete params.color;
-    return startGame(msg, opponent, params);
-  },
+  newGame: (msg, payload, opponent) =>
+    startGame(msg, opponent, gameParams(payload)),
 };
 
 function isValid({ type, gameId, payload }) {
@@ -111,7 +136,9 @@ function isValid({ type, gameId, payload }) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return false;
   }
-  if (type !== "newGame" && !(typeof gameId === "string" && gameId)) {
+  if (OF_SEEK.includes(type)) {
+    if (gameId != null) return false;
+  } else if (type !== "newGame" && !(typeof gameId === "string" && gameId)) {
     return false;
   }
   return PAYLOADS[type](payload);
@@ -208,21 +235,21 @@ function createLimits(now) {
       for (const [id, at] of started) {
         if (now() - at >= NEW_GAME_GAP_MS) started.delete(id);
       }
-      const isNewGame = type === "newGame";
-      if (isNewGame && (starting.has(discordId) || started.has(discordId))) {
+      const isStart = STARTS.includes(type);
+      if (isStart && (starting.has(discordId) || started.has(discordId))) {
         return { refusal: TOO_FAST };
       }
       const count = inFlight.get(discordId) || 0;
       if (count >= MAX_IN_FLIGHT) return { refusal: TOO_MANY };
 
       inFlight.set(discordId, count + 1);
-      if (isNewGame) starting.add(discordId);
+      if (isStart) starting.add(discordId);
       return {
         release(isStarted) {
           const left = inFlight.get(discordId) - 1;
           if (left) inFlight.set(discordId, left);
           else inFlight.delete(discordId);
-          if (!isNewGame) return;
+          if (!isStart) return;
           starting.delete(discordId);
           if (isStarted) started.set(discordId, now());
         },
@@ -262,12 +289,17 @@ function createHandler({
   const isExpired = ({ createdAt }) =>
     !(now() - createdAt?.toMillis() <= MAX_AGE_MS);
 
-  // The thread the request's game is in, or for a new game the home channel
-  // it is started from. null if there's none takBot can act in.
-  async function findPlace({ type, gameId }) {
+  // The thread the request's game is in, for a new game the home channel it is
+  // started from, or for a seek's request the channel the seek is in. null if
+  // there's none takBot can act in.
+  async function findPlace({ type, gameId, payload }) {
     let guildId;
     let channelId;
-    if (type === "newGame") {
+    if (OF_SEEK.includes(type)) {
+      const seek = seeks.get(payload.seekId);
+      if (!seek || !Object.hasOwn(config.guilds, seek.guildId)) return null;
+      ({ guildId, channelId } = seek);
+    } else if (type === "newGame") {
       const home = Object.entries(config.guilds).find(
         ([, guild]) => guild?.homeChannelId,
       );
@@ -283,7 +315,7 @@ function createHandler({
     if (!channel) return null;
     if (type === "newGame") {
       if (channel.guildId !== guildId) return null;
-    } else if (!isCurrent(channelId, gameId)) {
+    } else if (!OF_SEEK.includes(type) && !isCurrent(channelId, gameId)) {
       return null;
     }
     return { guildId, channelId, channel };
@@ -329,6 +361,32 @@ function createHandler({
     }
   }
 
+  // Post, join or cancel a seek. These say when they're done themselves: the
+  // change events are a game's, and a seek has none.
+  async function actOnSeek(request, channel, member, finish) {
+    const { type, discordId, payload } = request;
+    const id = payload.seekId;
+    let outcome;
+    if (type === "joinSeek") {
+      outcome = await seeks.join({ id, member, client });
+    } else if (type === "cancelSeek") {
+      outcome = await seeks.cancel({ id, memberId: discordId, client });
+    } else {
+      const params = gameParams(payload);
+      outcome = await seeks.post({ channel, member, params });
+    }
+    const { error, reason = error, madeThread, seek, gameId } = outcome;
+    if (error) return finish("rejected", { reason }, madeThread);
+    let result;
+    if (seek) {
+      const { channelId, messageId } = seek;
+      result = { seekId: seek.id, channelId, messageId };
+    } else if (gameId) {
+      result = { gameId, channelId: outcome.channelId };
+    }
+    finish("done", { ...(result && { result }) });
+  }
+
   // Post the message in the thread as its sender, and hand it to the mirror
   async function say(request, channel, member, finish) {
     const { discordId, gameId, payload } = request;
@@ -368,6 +426,8 @@ function createHandler({
     if (tooLarge) return reject("Invalid request");
     if (isExpired(request)) return reject("Expired");
     if (!isValid(request)) return reject("Invalid request");
+    const isOfSeeks = OF_SEEK.includes(request.type) || postsSeek(request);
+    if (isOfSeeks && config.seeks === false) return reject("Invalid request");
     if (
       !isId(discordId) ||
       typeof uid !== "string" ||
@@ -378,7 +438,10 @@ function createHandler({
     const { refusal, release } = limits.admit(request);
     if (refusal) return reject(refusal);
     whenFinished(release);
-    return (await findPlace(request)) || reject("Game unavailable");
+    return (
+      (await findPlace(request)) ||
+      reject(OF_SEEK.includes(request.type) ? NO_SEEK : "Game unavailable")
+    );
   }
 
   // Run when the channel is free for it
@@ -397,7 +460,7 @@ function createHandler({
     const member = await fetchMember(discordId);
     if (!member) return reject("Not in the server");
     let opponent;
-    if (type === "newGame") {
+    if (type === "newGame" && !postsSeek(request)) {
       opponent = await fetchMember(payload.opponentId);
       if (!opponent) return reject("Opponent not in the server");
     }
@@ -408,6 +471,13 @@ function createHandler({
 
     // Nothing may be awaited from here until the action has begun, so that
     // no command in the channel can come between these checks and it
+    if (OF_SEEK.includes(type) || postsSeek(request)) {
+      // Nothing about a channel is for someone who can't view it
+      const canView = () =>
+        channel.permissionsFor(member)?.has(PermissionFlagsBits.ViewChannel);
+      if (type === "joinSeek" && !canView()) return reject(NO_SEEK);
+      return actOnSeek(request, channel, member, finish);
+    }
     if (type !== "newGame" && !isCurrent(channelId, gameId)) {
       return reject("Game unavailable");
     }
@@ -468,8 +538,9 @@ function createHandler({
 
     // Taken up here, in the order claimed, as the channel isn't known yet and
     // the checks that find it may not end in that order
-    const line =
-      request.type === "newGame" ? "newGame" : `game ${request.gameId}`;
+    const line = IN_NEW_GAME_LINE.includes(request.type)
+      ? "newGame"
+      : `game ${request.gameId}`;
     inTurn(line, async () => {
       const place = await admission;
       if (!place) return;

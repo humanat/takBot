@@ -6,6 +6,7 @@ const path = require("path");
 const { PermissionFlagsBits, PermissionsBitField } = require("discord.js");
 const paths = require("../paths");
 const util = require("../util");
+const seeks = require("../seeks");
 const { gameEvents } = require("../events");
 const { createHandler, MAX_AGE_MS } = require("../mirror/requests");
 const { parsePtn } = require("../mirror/ptn");
@@ -28,10 +29,13 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 const TOO_FAST = "You're starting games too quickly. Try again in a moment.";
 const TOO_MANY = "Too many requests at once. Try again in a moment.";
+const GAMELESS = ["newGame", "joinSeek", "cancelSeek"];
 
 // A world with a game in a thread, a home channel, and Ann and Bob linked
 function setup(t, { seed, config, chat } = {}) {
   const root = h.useTempRoot(t);
+  // Nothing on disk, so this forgets the last test's seeks
+  seeks.load();
   const channel = h.fakeChannel(THREAD, "Ann-🆚-Bob");
   const home = h.fakeChannel(HOME, "tak-challenges");
   channel.guildId = home.guildId = GUILD;
@@ -68,6 +72,7 @@ function setup(t, { seed, config, chat } = {}) {
       },
     },
   };
+  home.guild = guild;
   const client = {
     channels: { fetch: fetchFrom(channels) },
     guilds: { fetch: fetchFrom(new Map([[GUILD, guild]])) },
@@ -113,7 +118,7 @@ function setup(t, { seed, config, chat } = {}) {
     type,
     uid: "u-ann",
     discordId: "111",
-    gameId: type === "newGame" ? null : game.gameId,
+    gameId: GAMELESS.includes(type) ? null : game.gameId,
     payload,
     createdAt: { toMillis: () => NOW - 1000 },
     ...extra,
@@ -205,7 +210,12 @@ const invalid = [
   ["a plyIndex that isn't a number", "undo", { plyIndex: "0" }],
   ["a draw with no plyIndex", "draw", {}],
   ["a resignation with no plyIndex", "resign", {}],
-  ["no opponentId", "newGame", {}],
+  ["a join naming no seek", "joinSeek", {}],
+  ["a cancel naming no seek", "cancelSeek", {}],
+  ["a seekId that isn't a string", "joinSeek", { seekId: 1 }],
+  ["an empty seekId", "cancelSeek", { seekId: "" }],
+  ["a seekId of 65 characters", "joinSeek", { seekId: "x".repeat(65) }],
+  ["a join with more than a seekId", "joinSeek", { seekId: "1", size: 5 }],
   ["an opponentId that isn't a string", "newGame", { opponentId: 222 }],
   ["an opponentId that isn't an id", "newGame", { opponentId: "" }],
   ["a map as an option", "newGame", { opponentId: "222", size: {} }],
@@ -230,6 +240,17 @@ test("a game request without a game is invalid", async (t) => {
     "Invalid request",
   );
 });
+
+for (const type of ["joinSeek", "cancelSeek"]) {
+  test(`a ${type} naming a game is invalid`, async (t) => {
+    const world = setup(t);
+    await assertRejected(
+      world,
+      world.request(type, { seekId: "1" }, { gameId: world.game.gameId }),
+      "Invalid request",
+    );
+  });
+}
 
 for (const [what, who] of [
   ["another user's Discord id", { discordId: "222" }],
@@ -1244,4 +1265,270 @@ test("a chat in a thread whose parent can't be had is unavailable", async (t) =>
   world.channel.parent = null;
   world.channels.delete(HOME);
   await assertNotPosted(world, world.say(), "Chat unavailable");
+});
+
+const answer = (world, id) => {
+  const { id: _, ...outcome } = world.finished.find((each) => each.id === id);
+  return outcome;
+};
+
+// Ann's open game, posted by request
+async function postSeek(world, payload = { size: 5 }) {
+  const request = world.request("newGame", payload);
+  await world.handle(request);
+  const { status, result } = answer(world, request.id);
+  assert.strictEqual(status, "done");
+  return seeks.get(result.seekId);
+}
+
+// Send a request, and give takBot's answer
+async function send(world, type, payload, who) {
+  const request = world.request(type, payload, who);
+  await world.handle(request);
+  return answer(world, request.id);
+}
+
+const rejected = (reason) => ({ status: "rejected", reason });
+
+for (const [what, payload] of [
+  ["no opponent", { size: 5, komi: 2, color: "random", surprise: 1 }],
+  ["a null opponent", { opponentId: null, size: 5, komi: 2 }],
+]) {
+  test(`a new game with ${what} posts an open game in the home channel`, async (t) => {
+    const world = setup(t);
+    const answered = await send(world, "newGame", payload);
+    const [seek] = seeks.all();
+    assert.deepStrictEqual(answered, {
+      status: "done",
+      result: { seekId: seek.id, channelId: HOME, messageId: seek.messageId },
+    });
+    assert.strictEqual(seek.posterId, "111");
+    assert.deepStrictEqual(seek.params, { size: 5, komi: 2 });
+    assert.strictEqual(world.home.sent.length, 1);
+    assert.strictEqual(world.home.createdThreads.length, 0);
+  });
+}
+
+test("a second one is refused: You already have an open game", async (t) => {
+  const world = setup(t);
+  await postSeek(world);
+  world.clock.time += 30_000;
+  assert.deepStrictEqual(
+    await send(world, "newGame", {}),
+    rejected("You already have an open game"),
+  );
+  assert.strictEqual(seeks.all().length, 1);
+});
+
+test("an open game with options no game can start with is refused", async (t) => {
+  const world = setup(t);
+  const answered = await send(world, "newGame", { size: 20 });
+  assert.strictEqual(answered.status, "rejected");
+  assert.ok(answered.reason);
+  assert.deepStrictEqual(seeks.all(), []);
+  // Nothing was posted, so there's no wait
+  await postSeek(world);
+});
+
+test("joining by request starts the game and answers with its id", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  const answered = await send(world, "joinSeek", { seekId: id }, world.asBob);
+  const thread = world.home.createdThreads[0];
+  const saved = util.getGameData({ channel: thread });
+  assert.deepStrictEqual(answered, {
+    status: "done",
+    result: { gameId: saved.gameId, channelId: thread.id },
+  });
+  assert.deepStrictEqual([saved.player1Id, saved.player2Id].sort(), [
+    "111",
+    "222",
+  ]);
+  assert.strictEqual(seeks.get(id), undefined);
+});
+
+test("joining a seek that's gone, your own, or one you can't see is refused", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  world.clock.time += 30_000;
+  const join = (seekId, who) => send(world, "joinSeek", { seekId }, who);
+  assert.deepStrictEqual(
+    await join("gone", world.asBob),
+    rejected("Seek unavailable"),
+  );
+  assert.deepStrictEqual(await join(id), rejected("That's your own game"));
+  world.home.permissionsFor = () => new PermissionsBitField([]);
+  assert.deepStrictEqual(
+    await join(id, world.asBob),
+    rejected("Seek unavailable"),
+  );
+  assert.ok(seeks.get(id));
+  assert.strictEqual(world.home.createdThreads.length, 0);
+});
+
+for (const [what, arrange] of [
+  ["in a server not in the config", (w, seek) => (seek.guildId = "11")],
+  ["whose channel is gone", (w) => w.channels.delete(HOME)],
+]) {
+  test(`a seek ${what} is unavailable`, async (t) => {
+    const world = setup(t);
+    const seek = await postSeek(world);
+    arrange(world, seek);
+    for (const type of ["joinSeek", "cancelSeek"]) {
+      assert.deepStrictEqual(
+        await send(world, type, { seekId: seek.id }, world.asBob),
+        rejected("Seek unavailable"),
+      );
+    }
+    assert.ok(seeks.get(seek.id));
+  });
+}
+
+test("a bot can't join by request", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  world.store.linkedUid = async () => "u-bot";
+  const who = { uid: "u-bot", discordId: "888" };
+  const answered = await send(world, "joinSeek", { seekId: id }, who);
+  assert.strictEqual(answered.status, "rejected");
+  assert.match(answered.reason, /I don't know how to play/);
+  assert.ok(seeks.get(id));
+});
+
+// The first join to claim the seek is held while the other arrives
+for (const first of ["button", "request"]) {
+  test(`a request and a button joining at once start one game, the ${first} first`, async (t) => {
+    const world = setup(t);
+    const seek = await postSeek(world);
+    const message = await world.home.messages.fetch(seek.messageId);
+    const press = h.buttonInteraction(
+      world.home,
+      world.members.get("333"),
+      `seek:join:${seek.id}`,
+      message,
+    );
+    const { fetch } = world.home.messages;
+    let letGo;
+    const held = new Promise((resolve) => (letGo = resolve));
+    let reached;
+    const claimed = new Promise((resolve) => (reached = resolve));
+    world.home.messages.fetch = async (id) => {
+      reached();
+      await held;
+      return fetch(id);
+    };
+    const request = () =>
+      send(world, "joinSeek", { seekId: seek.id }, world.asBob);
+    const button = () => seeks.handleButton(press, world.client);
+
+    let pressed;
+    let answered;
+    if (first === "button") {
+      pressed = button();
+      await claimed;
+      answered = await request();
+      letGo();
+      await pressed;
+      assert.deepStrictEqual(answered, rejected("Seek unavailable"));
+      assert.deepStrictEqual(press.calls, [["deferUpdate"]]);
+    } else {
+      const requested = request();
+      await claimed;
+      await button();
+      letGo();
+      answered = await requested;
+      assert.strictEqual(answered.status, "done");
+      assert.deepStrictEqual(press.calls[1], [
+        "followUp",
+        { content: "That game is being started.", ephemeral: true },
+      ]);
+    }
+    assert.strictEqual(world.home.createdThreads.length, 1);
+    const { player1Id, player2Id } = util.getGameData({
+      channel: world.home.createdThreads[0],
+    });
+    assert.deepStrictEqual([player1Id, player2Id].sort(), [
+      "111",
+      first === "button" ? "333" : "222",
+    ]);
+  });
+}
+
+test("cancelling by request, by the poster only", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  assert.deepStrictEqual(
+    await send(world, "cancelSeek", { seekId: id }, world.asBob),
+    rejected("Only whoever posted it can cancel it."),
+  );
+  assert.ok(seeks.get(id));
+  assert.deepStrictEqual(await send(world, "cancelSeek", { seekId: id }), {
+    status: "done",
+  });
+  assert.strictEqual(seeks.get(id), undefined);
+  assert.deepStrictEqual(
+    await send(world, "cancelSeek", { seekId: id }),
+    rejected("Seek unavailable"),
+  );
+});
+
+test("posting and joining share the 30-second gap; cancelling doesn't", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  const join = () => send(world, "joinSeek", { seekId: id });
+  assert.deepStrictEqual(await join(), rejected(TOO_FAST));
+  assert.deepStrictEqual(await send(world, "cancelSeek", { seekId: id }), {
+    status: "done",
+  });
+  assert.deepStrictEqual(await send(world, "newGame", {}), rejected(TOO_FAST));
+  world.clock.time += 30_000;
+  const seek = await postSeek(world);
+  const joined = await send(
+    world,
+    "joinSeek",
+    { seekId: seek.id },
+    world.asBob,
+  );
+  assert.strictEqual(joined.status, "done");
+  assert.deepStrictEqual(
+    await send(world, "newGame", { opponentId: "111" }, world.asBob),
+    rejected(TOO_FAST),
+  );
+});
+
+test("a join that made a thread and failed counts toward the gap", async (t) => {
+  const world = setup(t);
+  const { id } = await postSeek(world);
+  const { create } = world.home.threads;
+  world.home.threads.create = (options) => {
+    const thread = create(options);
+    thread.members.add = async () => {
+      throw new Error("Missing Access");
+    };
+    return thread;
+  };
+  t.mock.method(console, "error", () => {});
+  const join = () => send(world, "joinSeek", { seekId: id }, asCy);
+  assert.strictEqual((await join()).status, "rejected");
+  assert.deepStrictEqual(await join(), rejected(TOO_FAST));
+});
+
+test("with seeks off, all three are Invalid request, and a challenge still works", async (t) => {
+  const config = {
+    seeks: false,
+    guilds: { [GUILD]: { homeChannelId: HOME } },
+  };
+  const world = setup(t, { config });
+  for (const [type, payload] of [
+    ["newGame", {}],
+    ["joinSeek", { seekId: "1" }],
+    ["cancelSeek", { seekId: "1" }],
+  ]) {
+    assert.deepStrictEqual(
+      await send(world, type, payload),
+      rejected("Invalid request"),
+    );
+  }
+  const challenge = await send(world, "newGame", { opponentId: "222" });
+  assert.strictEqual(challenge.status, "done");
 });

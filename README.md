@@ -63,9 +63,23 @@ To import the games already recorded, run `npm run import-history -- --dry-run` 
 
 ### Requests
 
-PTN Ninja never changes a game itself. When a player who has connected Discord moves, undoes, draws, resigns, rematches, starts a game or sends a chat message there, it writes a request, and takBot carries it out as that player would in the thread, then marks it `done` or `rejected` with a reason. Finished requests are deleted after three days.
+PTN Ninja never changes a game itself. When a player who has connected Discord moves, undoes, draws, resigns, rematches, starts a game, posts, joins or cancels an open game, or sends a chat message there, it writes a request, and takBot carries it out as that player would in the thread, then marks it `done` or `rejected` with a reason. Finished requests are deleted after three days.
 
-Each Discord account can have at most five requests being handled at once. It can start one new game every 30 seconds, and send five chat messages every 15 seconds.
+Each Discord account can have at most five requests being handled at once. It can start one new game every 30 seconds (posting or joining an open game counts as one; cancelling doesn't), and send five chat messages every 15 seconds.
+
+Three requests are about open games:
+
+- `newGame` with no opponent posts one in the server's `homeChannelId` channel. Its result is `seekId`, `channelId` and `messageId`.
+- `joinSeek` (`seekId`) starts its game. Its result is `gameId` and `channelId`.
+- `cancelSeek` (`seekId`) withdraws it, for whoever posted it.
+
+With `seeks` set to `false`, all three are rejected as `Invalid request`. Otherwise, besides the reasons other requests can be rejected for, they can be rejected as:
+
+- `Seek unavailable`: the open game is gone or being started, its server isn't listed, or the joiner can't view its channel;
+- `You already have an open game`;
+- `That's your own game`;
+- `Post it in a regular channel`: `homeChannelId` is a thread, holds a game, or can't have threads;
+- `Only whoever posted it can cancel it.`
 
 A `chat` request posts its message, of up to 2,000 characters, in the game's thread or channel under the sender's name and avatar in the server. A member of the server may send one if they could post there themselves, and it pings nobody. It goes through a webhook of takBot's named `PTN Ninja`, so takBot needs the Manage Webhooks permission in the server's `homeChannelId` channel and in the channels of older games. Besides the reasons other requests can be rejected for, it can be rejected as:
 

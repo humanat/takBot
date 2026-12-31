@@ -7,6 +7,7 @@ const paths = require("../../paths");
 const h = require("../helpers");
 const { start } = require("../../mirror/index");
 const { parsePtn } = require("../../mirror/ptn");
+const seeks = require("../../seeks");
 
 const projectId = "demo-takbot";
 // discordLinks is shared by every test file, so no other may use these
@@ -29,6 +30,7 @@ before(async () => {
   const { getFirestore } = require("firebase-admin/firestore");
   db = getFirestore(initializeApp({ projectId }));
   await db.collection("discordLinks").doc(ANN).set({ uid: "u-ann" });
+  await db.collection("discordLinks").doc(BOB).set({ uid: "u-bob" });
 });
 
 // A request left by one test would be taken up by the next one's mirror
@@ -148,6 +150,47 @@ test("a new game requested is started and mirrored", async (t) => {
 
   assert.strictEqual(request.status, "done");
   assert.strictEqual((await mirroredGame(request.result.gameId)).exists, true);
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a seek posted, mirrored, joined by request, and its game mirrored", async (t) => {
+  const { client } = setup(t);
+  seeks.load();
+  const home = await client.channels.fetch("500");
+  home.guild = await client.guilds.fetch("g1");
+  const { mirror, errors } = await startMirror(t, client);
+  const seekDoc = async (id) =>
+    (await db.collection("w_seeks").doc(id).get()).data();
+
+  await requestRef("post").set(
+    moveRequest(null, { type: "newGame", payload: { size: 5 } }),
+  );
+  const posted = await answered("post");
+  await mirror.idle();
+  assert.strictEqual(posted.status, "done");
+  const { seekId } = posted.result;
+  const open = await seekDoc(seekId);
+  assert.strictEqual(open.status, "open");
+  assert.strictEqual(open.discordId, ANN);
+  assert.strictEqual(open.messageId, posted.result.messageId);
+
+  await requestRef("join").set(
+    moveRequest(null, {
+      type: "joinSeek",
+      uid: "u-bob",
+      discordId: BOB,
+      payload: { seekId },
+    }),
+  );
+  const joined = await answered("join");
+  await mirror.idle();
+  assert.strictEqual(joined.status, "done");
+  const { gameId } = joined.result;
+  assert.strictEqual((await mirroredGame(gameId)).exists, true);
+  const taken = await seekDoc(seekId);
+  assert.strictEqual(taken.status, "joined");
+  assert.strictEqual(taken.gameId, gameId);
+  assert.strictEqual(taken.joinedName, "Bob");
   assert.deepStrictEqual(errors, []);
 });
 
