@@ -69,7 +69,14 @@ Each Discord account can have at most five requests being handled at once. It ca
 
 A `newGame` with an opponent starts in a new thread of the home channel. If its `gameId` names a finished game, it starts in that game's thread instead, as `/tak` typed there would, so long as the last game there was between the same two players; otherwise it's rejected as `Game unavailable`. It goes to the home channel if the thread is gone. With no opponent, a `gameId` makes it an `Invalid request`.
 
-A request can't get a member round a time-out or a channel's permissions. `newGame` is rejected as `Not allowed to post` if the sender is timed out, or can't view the channel the game would be in or use slash commands there (for a finished game's thread, the channel it belongs to). `joinSeek` is rejected the same way if the joiner is timed out. A timed-out poster can still cancel.
+A request does nothing the member couldn't do in Discord. These are rejected as `Not allowed to post`:
+
+- `move` and `chat`, if the sender is timed out, or can't view the game's channel or thread or send messages there;
+- `undo`, `draw`, `rematch` and `newGame`, if the sender is timed out, or can't view the channel the game is or would be in or use slash commands there (for a thread, the channel it belongs to);
+- any of those six in a locked thread, unless the sender has Manage Threads and Posts there;
+- `joinSeek`, if the joiner is timed out.
+
+So a timed-out member can do only two things by request: resign, which any player can always do, and cancel their own open game.
 
 Three requests are about open games:
 
@@ -87,7 +94,7 @@ With `seeks` set to `false`, all three are rejected as `Invalid request`. Otherw
 
 A `chat` request posts its message, of up to 2,000 characters, in the game's thread or channel under the sender's name and avatar in the server. A member of the server may send one if they could post there themselves, and it pings nobody. It goes through a webhook of takBot's named `PTN Ninja`, so takBot needs the Manage Webhooks permission in the server's `homeChannelId` channel and in the channels of older games. Besides the reasons other requests can be rejected for, it can be rejected as:
 
-- `Not allowed to post`: the sender is timed out, or can't view the channel or send messages there;
+- `Not allowed to post`: as above;
 - `Slow down`: the account has sent five messages in the last 15 seconds;
 - `Chat unavailable`: takBot couldn't post in the channel, or `chat` is `false`.
 

@@ -42,6 +42,11 @@ const NO_CHAT = "Chat unavailable";
 const NOT_ALLOWED = "Not allowed to post";
 const NO_SEEK = "Seek unavailable";
 const MAX_SEEK_ID_LENGTH = 64;
+// The types that act in a game's channel, and so are held to what the member
+// could do there. Giving up is not among them: it's open to any player.
+const HELD_IN_CHANNEL = ["move", "undo", "draw", "rematch", "newGame", "chat"];
+// Of those, the ones that are a message typed there; the rest are commands
+const AS_MESSAGE = ["move", "chat"];
 // The types made about a seek rather than a game
 const OF_SEEK = ["joinSeek", "cancelSeek"];
 // The types that share the gap between new games, and their line of work
@@ -180,6 +185,21 @@ function mayStart(channel, member) {
       PermissionFlagsBits.ViewChannel,
       PermissionFlagsBits.UseApplicationCommands,
     ]);
+}
+
+// A locked thread is closed to all but those who manage threads
+function isLockedTo(channel, member) {
+  if (!channel.isThread() || !channel.locked) return false;
+  const permissions = channel.permissionsFor(member);
+  return !permissions?.has(PermissionFlagsBits.ManageThreads);
+}
+
+// Whether the member could do in the channel what one of these types asks
+function mayAct(type, channel, textChannel, member) {
+  if (isLockedTo(channel, member)) return false;
+  return AS_MESSAGE.includes(type)
+    ? mayPost(channel, member)
+    : mayStart(textChannel, member);
 }
 
 // Runs the jobs given under one key one at a time, in the order given
@@ -519,7 +539,8 @@ function createHandler({
     }
     // A thread's permissions are worked out from its parent's
     let textChannel;
-    if (type === "chat" || type === "newGame") {
+    const isHeld = HELD_IN_CHANNEL.includes(type);
+    if (isHeld) {
       textChannel = await fetched(textChannelOf(client, channel));
       if (!textChannel) {
         return reject(type === "chat" ? NO_CHAT : "Game unavailable");
@@ -554,13 +575,10 @@ function createHandler({
     ) {
       return reject("Game unavailable");
     }
-    if (type === "newGame" && !mayStart(textChannel, member)) {
+    if (isHeld && !mayAct(type, channel, textChannel, member)) {
       return reject(NOT_ALLOWED);
     }
-    if (type === "chat") {
-      if (!mayPost(channel, member)) return reject(NOT_ALLOWED);
-      return say(request, channel, member, finish);
-    }
+    if (type === "chat") return say(request, channel, member, finish);
     if (AT_PLY.includes(type)) {
       const ptn = fs.readFileSync(paths.ptnFile(gameId), "utf8");
       if (parsePtn(ptn).plies.length !== payload.plyIndex) {

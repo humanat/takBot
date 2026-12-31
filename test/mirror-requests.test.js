@@ -1879,3 +1879,136 @@ for (const falsy of [
     assert.deepStrictEqual(seek.params, { komi: 0 });
   });
 }
+
+// Each type that's made in a game's thread, with what Ann would send there
+const IN_THREAD = {
+  move: () => ({ payload: movePayload }),
+  async undo(world) {
+    await h.play(world.channel, ["a1"]);
+    return { payload: { plyIndex: 1 } };
+  },
+  draw: () => ({ payload: { plyIndex: 0 } }),
+  async rematch(world) {
+    await resign.execute(h.interaction(world.channel, ann()));
+    return { payload: {} };
+  },
+  async newGame(world) {
+    await resign.execute(h.interaction(world.channel, ann()));
+    const extra = { gameId: world.game.gameId };
+    return { payload: { opponentId: "222" }, extra };
+  },
+  chat: () => ({ payload: { text: "hello" } }),
+};
+
+// A world whose game is in a thread of the home channel, ready for the type,
+// and a way to make that request
+async function readyInThread(t, type) {
+  const world = type === "chat" ? chatSetup(t) : setup(t);
+  Object.assign(world.channel, { isThread: () => true, parent: world.home });
+  const { payload, extra } = await IN_THREAD[type](world);
+  // Let what that posted arrive
+  await tick();
+  return { world, make: () => world.request(type, payload, extra) };
+}
+
+// Refused with nothing posted or changed, and no wait before trying again
+async function assertHeldBack(world, make, lift) {
+  const made = () => ({
+    sent: [world.home.sent.length, world.channel.sent.length],
+    posted: world.posted?.length,
+    threads: world.home.createdThreads.length,
+    name: world.channel.name,
+  });
+  const before = made();
+  await assertRejected(world, make(), "Not allowed to post");
+  await tick();
+  assert.deepStrictEqual(made(), before);
+  lift();
+  const next = make();
+  await world.handle(next);
+  assert.strictEqual(answer(world, next.id).status, "done");
+}
+
+// Lock the thread. What it returns makes its member one who manages threads.
+function lock(world) {
+  world.channel.locked = true;
+  const { permissionsFor } = world.channel;
+  return () =>
+    (world.channel.permissionsFor = function () {
+      return new PermissionsBitField(permissionsFor.call(this).bitfield).add(
+        PermissionFlagsBits.ManageThreads,
+      );
+    });
+}
+
+for (const type of Object.keys(IN_THREAD)) {
+  test(`a timed-out member's ${type} is refused`, async (t) => {
+    const { world, make } = await readyInThread(t, type);
+    await assertHeldBack(world, make, timeOut(world, "111"));
+  });
+
+  test(`a ${type} in a locked thread takes Manage Threads`, async (t) => {
+    const { world, make } = await readyInThread(t, type);
+    await assertHeldBack(world, make, lock(world));
+  });
+}
+
+for (const [what, arrange] of [
+  ["from a timed-out member", (w) => timeOut(w, "111")],
+  ["in a locked thread", lock],
+  [
+    "from a member who can neither post nor use commands",
+    (w) => allow(w.channel, []),
+  ],
+]) {
+  test(`a resignation ${what} is taken`, async (t) => {
+    const world = setup(t);
+    Object.assign(world.channel, { isThread: () => true, parent: world.home });
+    arrange(world);
+    assert.deepStrictEqual(await send(world, "resign", { plyIndex: 0 }), {
+      status: "done",
+    });
+  });
+}
+
+test("a chat refused for a locked thread doesn't count against the limit", async (t) => {
+  const { world, make } = await readyInThread(t, "chat");
+  const lift = lock(world);
+  for (let i = 0; i < 5; i++) await world.handle(make());
+  lift();
+  const next = make();
+  await world.handle(next);
+  assert.strictEqual(answer(world, next.id).status, "done");
+});
+
+for (const type of ["move", "undo", "draw", "rematch"]) {
+  test(`a ${type} in a thread whose parent can't be had is unavailable`, async (t) => {
+    const { world, make } = await readyInThread(t, type);
+    world.channel.parent = null;
+    world.channels.delete(HOME);
+    await assertRejected(world, make(), "Game unavailable");
+  });
+}
+
+test("a move's uncached thread parent is fetched to tell permissions", async (t) => {
+  const world = setup(t);
+  const { permissionsFor } = world.channel;
+  // As discord.js does, a thread's permissions can't be told without its parent
+  Object.assign(world.channel, {
+    isThread: () => true,
+    parentId: HOME,
+    parent: null,
+    permissionsFor() {
+      return this.parent ? permissionsFor() : null;
+    },
+  });
+  const { fetch } = world.client.channels;
+  world.client.channels.fetch = async (id) => {
+    const found = await fetch(id);
+    if (id === HOME) world.channel.parent = found;
+    return found;
+  };
+  assert.deepStrictEqual(await send(world, "move", movePayload), {
+    status: "done",
+  });
+});

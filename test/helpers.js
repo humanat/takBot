@@ -45,10 +45,13 @@ function fakeChannel(id, name = "", { isThread = false } = {}) {
     name,
     guildId: "g1",
     isThread: () => isThread,
-    // Everyone can view it and use commands, unless a test says otherwise
+    // Everyone can view it, post in it and use commands, unless a test says
+    // otherwise
     permissionsFor: () =>
       new PermissionsBitField([
         PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.SendMessagesInThreads,
         PermissionFlagsBits.UseApplicationCommands,
       ]),
     messages: {
