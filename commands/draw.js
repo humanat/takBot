@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require("discord.js");
 const { emitGameChanged } = require("../events");
 const {
+  actorName,
   addToHistoryFile,
   cleanupFiles,
   clearInactiveTimer,
@@ -73,7 +74,7 @@ module.exports = {
         interaction,
         interaction.isRemote
           ? content.trim()
-          : `<@${interaction.member.id}> withdrew their draw offer.`,
+          : `${actorName(interaction)} withdrew their draw offer.`,
         false,
         options,
       );
@@ -141,7 +142,7 @@ module.exports = {
       interaction,
       interaction.isRemote
         ? content
-        : `<@${interaction.member.id}> offers a draw. ${request}`,
+        : `${actorName(interaction)} offers a draw. ${request}`,
       false,
       options,
     );

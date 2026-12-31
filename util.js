@@ -226,6 +226,14 @@ module.exports = {
     return !!module.exports.parsePly(cmd);
   },
 
+  // Who acted, as plain text: a mention would ping them about their own act
+  actorName(msg) {
+    // A name written as a masked link would otherwise post as one
+    return Discord.escapeMarkdown(msg.member?.displayName ?? "Someone", {
+      maskedLink: true,
+    });
+  },
+
   // A remote action has no Discord message of its own to say who took it, so
   // its post says so, by plain name: a mention would look like a ping, and
   // bold shows as asterisks in a desktop notification. It pings only whoever's turn it becomes: nobody when there is no
@@ -233,10 +241,7 @@ module.exports = {
   // against oneself). Other posts are left as they are.
   remotePost(msg, text, nextPlayerId, did) {
     if (!msg.isRemote) return { content: text };
-    // A name written as a masked link would otherwise post as one
-    const name = Discord.escapeMarkdown(msg.member?.displayName ?? "Someone", {
-      maskedLink: true,
-    });
+    const name = module.exports.actorName(msg);
     return {
       // A move needs no telling: the post reads as one typed in Discord does
       content: did ? `${name} ${did} ${text}` : text,

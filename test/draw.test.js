@@ -21,7 +21,7 @@ test("an offer is recorded", async (t) => {
   assert.deepStrictEqual(game.drawOffer, { playerId: "111", tps: game.tps });
   assert.strictEqual(
     ix.replies[0].content,
-    "<@111> offers a draw. <@222>, use `/draw` to accept.",
+    "Ann offers a draw. <@222>, use `/draw` to accept.",
   );
   assert.strictEqual(util.isGameOngoing({ channel }), true);
   assert.strictEqual(logged.mock.callCount(), 0);
@@ -138,7 +138,7 @@ test("a move in between clears the offer", async (t) => {
   await draw.execute(ix);
   assert.strictEqual(util.isGameOngoing({ channel }), true);
   assert.strictEqual(util.getGameData({ channel }).drawOffer.playerId, "222");
-  assert.match(ix.replies[0].content, /^<@222> offers a draw\./);
+  assert.match(ix.replies[0].content, /^Bob offers a draw\./);
 });
 
 test("asking again withdraws the offer, and it can be offered anew", async (t) => {
@@ -149,7 +149,7 @@ test("asking again withdraws the offer, and it can be offered anew", async (t) =
   const ix = h.interaction(channel, ann());
   await draw.execute(ix);
   assert.deepStrictEqual(ix.replies, [
-    { content: "<@111> withdrew their draw offer.", ephemeral: false },
+    { content: "Ann withdrew their draw offer.", ephemeral: false },
   ]);
   assert.ok(!("drawOffer" in util.getGameData({ channel })));
   assert.ok(!("drawOffer" in storedGame(channel)));
@@ -226,7 +226,7 @@ test("an offer and acceptance through Discord are posted as before", async (t) =
   await draw.execute(offer);
   assert.deepStrictEqual(offer.replies, [
     {
-      content: "<@111> offers a draw. <@222>, use `/draw` to accept.",
+      content: "Ann offers a draw. <@222>, use `/draw` to accept.",
       ephemeral: false,
     },
   ]);
