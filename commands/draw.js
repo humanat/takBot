@@ -19,7 +19,9 @@ const {
 module.exports = {
   data: new SlashCommandBuilder()
     .setName("draw")
-    .setDescription("Offer a draw, or accept your opponent's draw offer."),
+    .setDescription(
+      "Offer a draw, accept your opponent's offer, or withdraw your own.",
+    ),
   async execute(interaction) {
     let gameData = getGameData(interaction);
 
@@ -52,15 +54,28 @@ module.exports = {
     // so the draw takes effect immediately.
     const isSelfPlay = gameData.player1Id === gameData.player2Id;
 
+    // Their own offer, asked for again, is withdrawn
     if (
       !isSelfPlay &&
       offerIsValid &&
       offer.playerId === interaction.member.id
     ) {
+      delete gameData.drawOffer;
+      saveGameData(interaction, { gameData });
+      emitGameChanged(interaction.channel.id, "drawOffer", gameData.gameId);
+      const { content, ...options } = remotePost(
+        interaction,
+        "",
+        null,
+        "withdrew their draw offer.",
+      );
       return sendMessage(
         interaction,
-        "You've already offered a draw. Waiting for your opponent to accept with `/draw`.",
-        true,
+        interaction.isRemote
+          ? content.trim()
+          : `<@${interaction.member.id}> withdrew their draw offer.`,
+        false,
+        options,
       );
     }
 

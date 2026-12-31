@@ -141,7 +141,7 @@ test("a move in between clears the offer", async (t) => {
   assert.match(ix.replies[0].content, /^<@222> offers a draw\./);
 });
 
-test("offering twice is refused, privately", async (t) => {
+test("asking again withdraws the offer, and it can be offered anew", async (t) => {
   h.useTempRoot(t);
   const channel = h.fakeChannel("900", "Ann-🆚-Bob");
   h.seedGame(channel);
@@ -149,13 +149,30 @@ test("offering twice is refused, privately", async (t) => {
   const ix = h.interaction(channel, ann());
   await draw.execute(ix);
   assert.deepStrictEqual(ix.replies, [
-    {
-      content:
-        "You've already offered a draw. Waiting for your opponent to accept with `/draw`.",
-      ephemeral: true,
-    },
+    { content: "<@111> withdrew their draw offer.", ephemeral: false },
   ]);
+  assert.ok(!("drawOffer" in util.getGameData({ channel })));
+  assert.ok(!("drawOffer" in storedGame(channel)));
   assert.strictEqual(util.isGameOngoing({ channel }), true);
+
+  // The opponent's /draw is now an offer of their own, not an acceptance
+  await draw.execute(h.interaction(channel, bob()));
+  assert.strictEqual(util.getGameData({ channel }).drawOffer.playerId, "222");
+  assert.strictEqual(util.isGameOngoing({ channel }), true);
+});
+
+test("a withdrawal tells the mirror", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await draw.execute(h.interaction(channel, ann()));
+  const seen = [];
+  const listener = (...args) => seen.push(args);
+  const { gameEvents } = require("../events");
+  gameEvents.on("changed", listener);
+  t.after(() => gameEvents.off("changed", listener));
+  await draw.execute(h.interaction(channel, ann()));
+  assert.strictEqual(seen.length, 1);
 });
 
 test("a game against oneself draws at once", async (t) => {
@@ -222,4 +239,20 @@ test("an offer and acceptance through Discord are posted as before", async (t) =
     },
   ]);
   assert.strictEqual(channel.sent[0].allowedMentions, undefined);
+});
+
+test("a remote withdrawal says who withdrew, and pings nobody", async (t) => {
+  h.useTempRoot(t);
+  const channel = h.fakeChannel("900", "Ann-🆚-Bob");
+  h.seedGame(channel);
+  await remoteDraw(channel, ann());
+  const result = await remoteDraw(channel, ann());
+  assert.deepStrictEqual(result, { ok: true });
+  assert.deepStrictEqual(channel.sent.at(-1), {
+    content: "**Ann** withdrew their draw offer.",
+    files: [],
+    pinned: false,
+    allowedMentions: { users: [] },
+  });
+  assert.ok(!("drawOffer" in util.getGameData({ channel })));
 });
