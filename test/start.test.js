@@ -268,3 +268,48 @@ test("a remote post pings each id once, the author only when asked", () => {
   assert.deepStrictEqual(users("2", ["2"]), ["2"]);
   assert.deepStrictEqual(users(null, ["1", "1"]), ["1"]);
 });
+
+test("the pointer to a new thread comes before the players are added for /tak, after for a remote start", async (t) => {
+  for (const isRemote of [false, true]) {
+    h.useTempRoot(t);
+    const home = h.fakeChannel("500", "tak-challenges");
+    const order = [];
+    const create = home.threads.create;
+    home.threads.create = (options) => {
+      const thread = create(options);
+      thread.members.add = (id) => order.push(id);
+      return thread;
+    };
+    const msg = isRemote
+      ? createRemoteMessage({ channel: home, member: ann() })
+      : h.interaction(home, ann());
+    const target = isRemote ? home : msg;
+    const method = isRemote ? "send" : "reply";
+    const post = target[method];
+    target[method] = function (payload) {
+      order.push("pointer");
+      return post.call(this, payload);
+    };
+    await startGame(msg, bob(), { color: "white" });
+    assert.deepStrictEqual(
+      order,
+      isRemote ? ["111", "222", "pointer"] : ["pointer", "111", "222"],
+    );
+  }
+});
+
+test("a /tak whose players can't be added keeps its thread, as before", async (t) => {
+  h.useTempRoot(t);
+  t.mock.method(console, "error", () => {});
+  const home = h.fakeChannel("500", "tak-challenges");
+  const create = home.threads.create;
+  home.threads.create = (options) => {
+    const thread = create(options);
+    thread.members.add = async () => {
+      throw h.discordError(50001);
+    };
+    return thread;
+  };
+  await startGame(h.interaction(home, ann()), bob(), {});
+  assert.strictEqual(home.createdThreads[0].deleted, false);
+});

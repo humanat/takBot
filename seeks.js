@@ -26,6 +26,8 @@ const FAILED = "Something went wrong.";
 // Discord's answers that a channel or a message isn't there
 const GONE = [10003, 10008];
 const isGone = (err) => GONE.includes(err?.code);
+// and that someone isn't in the server
+const UNKNOWN_MEMBER = 10007;
 
 // Every seek on disk, by id
 let seeks = new Map();
@@ -37,6 +39,8 @@ const posting = new Set();
 
 const isExpired = (seek, now = Date.now()) => now >= seek.expiresAt;
 const escaped = (displayName) => actorName({ member: { displayName } });
+const cancelledText = ({ posterName }) =>
+  `${escaped(posterName)}'s open game was cancelled.`;
 const messageUrl = ({ guildId, channelId, messageId }) =>
   `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
 
@@ -190,7 +194,7 @@ async function post({ channel, member, params }) {
     if (!save()) {
       // A restart would forget it
       seeks.delete(seek.id);
-      await message.edit(closed(`${name}'s open game was cancelled.`));
+      await message.edit(closed(cancelledText(seek)));
       return { error: FAILED };
     }
     emitSeekChanged(seek, "posted");
@@ -203,6 +207,8 @@ async function post({ channel, member, params }) {
   }
 }
 
+// The answer has madeThread once a start was tried: whether it made a thread,
+// even one deleted again
 async function join({ id, member, client }) {
   const seek = seeks.get(id);
   if (!seek || claimed.has(id) || isExpired(seek)) {
@@ -235,32 +241,61 @@ async function startSeek(seek, member, client) {
     console.error(err);
     if (!channel) return { error: FAILED };
   }
-  // Or just now
+
+  // As they are now: days may have passed
+  let posterName = seek.posterName;
+  try {
+    const { members } = channel.guild;
+    const options = { user: seek.posterId, force: true };
+    posterName = (await members.fetch(options)).displayName;
+  } catch (err) {
+    if (err?.code === UNKNOWN_MEMBER) {
+      if (seeks.has(seek.id)) remove(seek, "gone");
+      await closeMessage(client, seek, cancelledText(seek));
+      return { error: UNAVAILABLE };
+    }
+    console.error(err);
+  }
+  // Or its message was deleted just now
   if (!seeks.has(seek.id)) return { error: UNAVAILABLE };
 
-  const poster = {
-    id: seek.posterId,
-    displayName: seek.posterName,
-    user: { id: seek.posterId },
-  };
   const joiner = escaped(member.displayName);
-  const { ok, error, gameId, channelId } = await runRemote(
+  const msg = createRemoteMessage({
+    channel,
+    member: {
+      id: seek.posterId,
+      displayName: posterName,
+      user: { id: seek.posterId },
+    },
+  });
+  let game;
+  const { error } = await runRemote(
     (msg) =>
       startGame(msg, member, seek.params, {
         did: `was joined by ${joiner}.`,
         alsoPing: [seek.posterId],
+        // At once, as a crash from here on would leave a seek that starts a
+        // second game
+        onStarted(started) {
+          game = started;
+          remove(seek, "joined", {
+            gameId: game.gameId,
+            joinedName: member.displayName,
+          });
+        },
       }),
-    createRemoteMessage({ channel, member: poster }),
+    msg,
   );
-  if (!ok) return { error };
+  const { madeThread } = msg;
+  // What fails after the start doesn't undo it
+  if (!game) return { error, madeThread };
 
-  remove(seek, "joined", { gameId, joinedName: member.displayName });
   await closeMessage(
     client,
     seek,
-    `${escaped(seek.posterName)} vs ${joiner}: <#${channelId}>`,
+    `${escaped(posterName)} vs ${joiner}: <#${game.channelId}>`,
   );
-  return { gameId, channelId };
+  return { ...game, madeThread };
 }
 
 async function cancel({ id, memberId, client }) {
@@ -270,11 +305,7 @@ async function cancel({ id, memberId, client }) {
     return { error: "Only whoever posted it can cancel it." };
   }
   remove(seek, "cancelled");
-  await closeMessage(
-    client,
-    seek,
-    `${escaped(seek.posterName)}'s open game was cancelled.`,
-  );
+  await closeMessage(client, seek, cancelledText(seek));
   return {};
 }
 

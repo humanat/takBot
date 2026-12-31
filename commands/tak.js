@@ -444,12 +444,13 @@ function prepareGame({
 // Begin a game between the one who sent msg (a slash command or a remote
 // message) and the opponent, from plain parameters. Absent parameters are
 // the ones not given. A remote message's posts say `did`, and the first board
-// may ping the ids in alsoPing besides whoever moves first.
+// may ping the ids in alsoPing besides whoever moves first. onStarted is called
+// with { gameId, channelId } as soon as the game is saved.
 async function startGame(
   msg,
   opponent,
   params = {},
-  { did = started(), alsoPing = [] } = {},
+  { did = started(), alsoPing = [], onStarted } = {},
 ) {
   // For remote callers: execute checks these first, to keep its reply order.
   // (Only a remote start refuses any bot: Discord users may challenge other
@@ -481,8 +482,9 @@ async function startGame(
   let channelName = `${gameData.player1}-🆚-${gameData.player2}`;
   if (!isGameChannel(msg)) {
     // Make a new thread (which is a type of channel)
+    let channel;
     try {
-      let channel = await msg.channel.threads.create({
+      channel = await msg.channel.threads.create({
         name: channelName,
       });
       if (msg.isRemote) msg.madeThread = true;
@@ -493,11 +495,15 @@ async function startGame(
         null,
         did,
       );
-      await sendMessage(msg, content, false, options);
+      // A remote start's says who did what, so it waits until nothing can stop
+      // the game. /tak's comes first, as it's the reply to the command.
+      if (!msg.isRemote) await sendMessage(msg, content, false, options);
       await channel.members.add(gameData.player1Id);
       await channel.members.add(gameData.player2Id);
+      if (msg.isRemote) await sendMessage(msg, content, false, options);
     } catch (err) {
       console.error(err);
+      if (msg.isRemote && channel) await deleteThread(channel);
       return sendMessage(msg, "I wasn't able to create a new channel.", true);
     }
   } else {
@@ -509,6 +515,7 @@ async function startGame(
   gameData.gameId = createPtnFile(gameData);
 
   saveGameData(destination, { tps: canvas.id, gameData });
+  onStarted?.({ gameId: gameData.gameId, channelId: destination.channel.id });
   if (params.theme) {
     setTheme(destination, theme);
   }
@@ -535,6 +542,15 @@ async function startGame(
 
   if (msg.isRemote) {
     msg.result = { gameId: gameData.gameId, channelId: destination.channel.id };
+  }
+}
+
+// Never fails: at worst an empty thread is left
+async function deleteThread(thread) {
+  try {
+    await thread.delete();
+  } catch (err) {
+    console.error(err);
   }
 }
 

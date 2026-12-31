@@ -8,6 +8,7 @@ const h = require("./helpers");
 const { gameEvents } = require("../events");
 const { createRemoteMessage, runRemote } = require("../remote");
 const { startGame } = require("../commands/tak");
+const mirror = require("../mirror/index");
 const seeks = require("../seeks");
 
 const alice = () => h.fakeMember("111", "Alice");
@@ -15,7 +16,10 @@ const bob = () => h.fakeMember("222", "Bob");
 const cy = () => h.fakeMember("333", "Cy");
 const OPTIONS = { size: 5, komi: 2, color: "white" };
 const UNAVAILABLE = { error: "Seek unavailable" };
-const NO_THREAD = { error: "I wasn't able to create a new channel." };
+const NO_THREAD = {
+  error: "I wasn't able to create a new channel.",
+  madeThread: false,
+};
 
 function setup(t) {
   h.useTempRoot(t);
@@ -28,6 +32,17 @@ function setup(t) {
 
   const home = h.fakeChannel("500", "tak-challenges");
   const channels = new Map([[home.id, home]]);
+  // The server's members, as Discord has them now
+  const members = new Map([alice(), bob(), cy()].map((m) => [m.id, m]));
+  home.guild = {
+    members: {
+      async fetch({ user, force }) {
+        assert.strictEqual(force, true);
+        if (!members.has(user)) throw h.discordError(10007);
+        return members.get(user);
+      },
+    },
+  };
   const client = {
     channels: {
       async fetch(id) {
@@ -41,7 +56,17 @@ function setup(t) {
   const join = (id, member = bob()) => seeks.join({ id, member, client });
   const message = (seek) => home.messages.fetch(seek.messageId);
   const kinds = () => events.map(({ kind }) => kind);
-  return { home, channels, client, events, kinds, post, join, message };
+  return {
+    home,
+    channels,
+    members,
+    client,
+    events,
+    kinds,
+    post,
+    join,
+    message,
+  };
 }
 
 const onDisk = () => JSON.parse(fs.readFileSync(paths.seeksFile(), "utf8"));
@@ -186,7 +211,11 @@ test("joining starts the game a challenge would have", async (t) => {
   assert.strictEqual(thread.name, "Alice-🆚-Bob");
   assert.deepStrictEqual(thread.addedMembers, ["111", "222"]);
   const game = util.getGameData({ channel: thread });
-  assert.deepStrictEqual(out, { gameId: game.gameId, channelId: thread.id });
+  assert.deepStrictEqual(out, {
+    gameId: game.gameId,
+    channelId: thread.id,
+    madeThread: true,
+  });
 
   const elsewhere = h.fakeChannel("501");
   await runRemote(
@@ -279,6 +308,115 @@ test("a join that can't start leaves the seek open", async (t) => {
 
   home.threads.create = create;
   assert.ok((await join(seek.id, cy())).gameId);
+});
+
+test("a join whose players can't be added to the thread leaves the seek open", async (t) => {
+  for (const failing of ["111", "222"]) {
+    await t.test(`adding ${failing} fails`, async (t) => {
+      const { home, kinds, post, join, message } = setup(t);
+      t.mock.method(console, "error", () => {});
+      const { seek } = await post();
+      const create = home.threads.create;
+      home.threads.create = (options) => {
+        const thread = create(options);
+        const add = thread.members.add;
+        thread.members.add = async (id) => {
+          if (id === failing) throw h.discordError(50001);
+          return add(id);
+        };
+        return thread;
+      };
+      assert.deepStrictEqual(await join(seek.id), {
+        ...NO_THREAD,
+        madeThread: true,
+      });
+      const [thread] = home.createdThreads;
+      assert.strictEqual(thread.deleted, true);
+      assert.deepStrictEqual(thread.sent, []);
+      // Only the seek: nobody is told of a join
+      assert.strictEqual(home.sent.length, 1);
+      assert.deepStrictEqual((await message(seek)).edits, []);
+      assert.deepStrictEqual(kinds(), ["posted"]);
+      assert.deepStrictEqual(onDisk(), [seek]);
+
+      home.threads.create = create;
+      assert.ok((await join(seek.id, cy())).gameId);
+    });
+  }
+});
+
+test("a seek whose poster has left the server is closed, not joined", async (t) => {
+  const { home, members, kinds, post, join, message } = setup(t);
+  const { seek } = await post();
+  members.delete("111");
+  assert.deepStrictEqual(await join(seek.id), UNAVAILABLE);
+  assert.deepStrictEqual(home.createdThreads, []);
+  assert.deepStrictEqual(kinds(), ["posted", "gone"]);
+  assert.deepStrictEqual(onDisk(), []);
+  const { content, components } = await message(seek);
+  assert.strictEqual(content, "Alice's open game was cancelled.");
+  assert.deepStrictEqual(components, []);
+});
+
+test("a joined game has the poster's name as it is now", async (t) => {
+  const { home, members, post, join, message } = setup(t);
+  const { seek } = await post();
+  members.set("111", h.fakeMember("111", "Alicia"));
+  await join(seek.id);
+  const [thread] = home.createdThreads;
+  assert.strictEqual(thread.name, "Alicia-🆚-Bob");
+  assert.strictEqual(util.getGameData({ channel: thread }).player1, "Alicia");
+  assert.strictEqual(
+    (await message(seek)).content,
+    `Alicia vs Bob: <#${thread.id}>`,
+  );
+});
+
+test("a poster who can't be looked up just now is still joined", async (t) => {
+  const { home, post, join } = setup(t);
+  t.mock.method(console, "error", () => {});
+  const { seek } = await post();
+  home.guild.members.fetch = async () => {
+    throw new Error("Discord is down");
+  };
+  assert.ok((await join(seek.id)).gameId);
+  assert.strictEqual(home.createdThreads[0].name, "Alice-🆚-Bob");
+});
+
+test("a seek is joined as soon as its game is saved", async (t) => {
+  const { home, kinds, post, join } = setup(t);
+  const { seek } = await post();
+  let release;
+  let waiting;
+  const reached = new Promise((resolve) => (waiting = resolve));
+  t.mock.method(mirror, "prepareChannel", () => {
+    waiting();
+    return new Promise((resolve) => (release = resolve));
+  });
+  const joined = join(seek.id);
+  await reached;
+  assert.deepStrictEqual(onDisk(), []);
+  assert.deepStrictEqual(kinds(), ["posted", "joined"]);
+  assert.ok(util.isGameOngoing({ channel: home.createdThreads[0] }));
+  release();
+  assert.ok((await joined).gameId);
+  assert.deepStrictEqual(kinds(), ["posted", "joined"]);
+});
+
+test("a seek whose message is deleted as its game starts is gone, then joined", async (t) => {
+  const { home, events, kinds, post, join } = setup(t);
+  const { seek } = await post();
+  const create = home.threads.create;
+  home.threads.create = async (options) => {
+    home.messages.delete(seek.messageId);
+    await seeks.drop(seek.id);
+    return create(options);
+  };
+  const { gameId } = await join(seek.id);
+  assert.ok(gameId);
+  assert.deepStrictEqual(kinds(), ["posted", "gone", "joined"]);
+  assert.strictEqual(events[2].seek.gameId, gameId);
+  assert.deepStrictEqual(seeks.all(), []);
 });
 
 test("nobody joins their own seek; a bot can't join", async (t) => {
