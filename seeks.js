@@ -31,6 +31,8 @@ const UNKNOWN_MEMBER = 10007;
 
 // Every seek on disk, by id
 let seeks = new Map();
+// Whether the last save failed, so that the file is behind
+let unsaved = false;
 // The ids of seeks whose game is being started. Only ever in memory, so that a
 // crash meanwhile leaves the seek open rather than taken by nobody.
 const claimed = new Set();
@@ -45,12 +47,26 @@ const messageUrl = ({ guildId, channelId, messageId }) =>
   `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
 
 function load() {
+  const file = paths.seeksFile();
   seeks = new Map();
+  unsaved = false;
   try {
-    const saved = JSON.parse(fs.readFileSync(paths.seeksFile(), "utf8"));
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     seeks = new Map(saved.map((seek) => [seek.id, seek]));
   } catch (err) {
-    if (err.code !== "ENOENT") console.error(err);
+    if (err.code === "ENOENT") return;
+    console.error(err);
+    setAside(file);
+  }
+}
+
+// Keep a file that can't be read for someone to look at, as the next save would
+// overwrite it
+function setAside(file) {
+  try {
+    fs.renameSync(file, `${file}.unreadable-${Date.now()}`);
+  } catch (err) {
+    console.error(err);
   }
 }
 
@@ -63,11 +79,12 @@ function save() {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(temporary, JSON.stringify(all()));
     fs.renameSync(temporary, file);
-    return true;
+    unsaved = false;
   } catch (err) {
     console.error(err);
-    return false;
+    unsaved = true;
   }
+  return !unsaved;
 }
 
 function all() {
@@ -310,12 +327,14 @@ async function cancel({ id, memberId, client }) {
 }
 
 // Close every seek past its time. One whose game is being started is left: if
-// that fails, the next call closes it.
+// that fails, the next call closes it. Called regularly, so it also retries a
+// save that failed: a seek still on disk would be back after a restart.
 async function expire(client, now = Date.now()) {
   const due = all().filter(
     (seek) => isExpired(seek, now) && !claimed.has(seek.id),
   );
   for (const seek of due) remove(seek, "expired");
+  if (unsaved) save();
   for (const seek of due) {
     await closeMessage(
       client,

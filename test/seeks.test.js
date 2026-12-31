@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("fs");
+const path = require("path");
 const { PermissionsBitField } = require("discord.js");
 const paths = require("../paths");
 const util = require("../util");
@@ -524,6 +525,51 @@ test("a write cut short leaves the seeks that were saved", async (t) => {
   await post(OPTIONS, bob());
   cut.mock.restore();
   assert.deepStrictEqual(restarted().all(), [seek]);
+});
+
+test("a removal that couldn't be saved is saved by the next sweep", async (t) => {
+  const { client, post } = setup(t);
+  t.mock.method(console, "error", () => {});
+  const { seek } = await post();
+  const rename = t.mock.method(fs, "renameSync", () => {
+    throw new Error("disk full");
+  });
+  await seeks.cancel({ id: seek.id, memberId: "111", client });
+  assert.deepStrictEqual(onDisk(), [seek]);
+  // Still failing, then not
+  await seeks.expire(client);
+  assert.deepStrictEqual(onDisk(), [seek]);
+  rename.mock.restore();
+  await seeks.expire(client);
+  assert.deepStrictEqual(onDisk(), []);
+  // With nothing to save, nothing is written
+  const write = t.mock.method(fs, "writeFileSync");
+  await seeks.expire(client);
+  assert.strictEqual(write.mock.callCount(), 0);
+});
+
+test("a file that can't be read is kept aside, and there are no seeks", async (t) => {
+  for (const bad of ['[{"id":', '{"id":"1"}', "[null]"]) {
+    await t.test(bad, async (t) => {
+      const { post } = setup(t);
+      const logged = t.mock.method(console, "error", () => {});
+      fs.writeFileSync(paths.seeksFile(), bad);
+      seeks.load();
+      assert.deepStrictEqual(seeks.all(), []);
+      assert.strictEqual(logged.mock.callCount(), 1);
+      const { seek } = await post();
+      assert.deepStrictEqual(onDisk(), [seek]);
+      const dir = path.dirname(paths.seeksFile());
+      const aside = fs
+        .readdirSync(dir)
+        .filter((name) => name.startsWith("seeks.json.unreadable"));
+      assert.strictEqual(aside.length, 1);
+      assert.strictEqual(
+        fs.readFileSync(path.join(dir, aside[0]), "utf8"),
+        bad,
+      );
+    });
+  }
 });
 
 test("a seek whose message or channel is gone is dropped, not joined", async (t) => {
