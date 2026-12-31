@@ -199,8 +199,5 @@ test("a remote post names who acted without mentioning them", async (t) => {
   const post = channel.sent.find((m) => / resigned\. /.test(m.content));
   assert.ok(post, "the resignation was posted");
   assert.ok(!post.content.includes("<@222>"), post.content);
-  assert.ok(
-    post.content.startsWith("**\\_B\\*ob\\_** resigned. "),
-    post.content,
-  );
+  assert.ok(post.content.startsWith("\\_B\\*ob\\_ resigned. "), post.content);
 });
