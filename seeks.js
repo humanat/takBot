@@ -331,7 +331,8 @@ async function startSeek(seek, member, client) {
   const { error } = await runRemote(
     (msg) =>
       startGame(msg, member, seek.params, {
-        did: `was joined by ${joiner}.`,
+        // The joiner acted, though the post is sent as the poster
+        did: (poster) => `${joiner} joined ${poster}'s game.`,
         alsoPing: [seek.posterId],
         // At once, as a crash from here on would leave a seek that starts a
         // second game

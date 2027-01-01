@@ -239,7 +239,7 @@ test("joining starts the game a challenge would have", async (t) => {
     },
   ]);
   assert.ok(
-    thread.sent[0].content.startsWith("<@111> was joined by Bob. "),
+    thread.sent[0].content.startsWith("Bob joined <@111>'s game. "),
     thread.sent[0].content,
   );
   assert.deepStrictEqual(thread.sent[0].allowedMentions, { users: ["111"] });

@@ -239,19 +239,19 @@ test("a remote start can say what happened and ping the poster", async (t) => {
     msg,
     bob(),
     { color: "black" },
-    { did: "was joined by Bob.", alsoPing: ["1"] },
+    { did: (poster) => `Bob joined ${poster}'s game.`, alsoPing: ["1"] },
   );
   const thread = home.createdThreads[0];
   const post = thread.sent[0];
   assert.strictEqual(
     post.content,
-    `<@1> was joined by Bob. ${firstPost("222")}`,
+    `Bob joined <@1>'s game. ${firstPost("222")}`,
   );
   assert.deepStrictEqual(post.allowedMentions, { users: ["1", "222"] });
   // The pointer to the thread pings nobody, so names the poster plainly
   assert.strictEqual(
     home.sent[0].content,
-    `Ann was joined by Bob. <#${thread.id}>`,
+    `Bob joined Ann's game. <#${thread.id}>`,
   );
   assert.deepStrictEqual(home.sent[0].allowedMentions, { users: [] });
 });

@@ -268,7 +268,8 @@ module.exports = {
   // turn it becomes: nobody when there is no next player, or when it's the
   // turn of whoever acted (an undo, or a game against oneself). The ids in
   // alsoPing are pinged too, and an actor among them is mentioned, as they
-  // did nothing just now. Other posts are left as they are.
+  // did nothing just now. `did` follows the actor's name, or is a function of
+  // it giving the whole sentence. Other posts are left as they are.
   remotePost(msg, text, nextPlayerId, did, alsoPing = []) {
     if (!msg.isRemote) return { content: text };
     const name = alsoPing.includes(msg.author.id)
@@ -278,7 +279,11 @@ module.exports = {
     if (nextPlayerId && nextPlayerId !== msg.author.id) users.add(nextPlayerId);
     return {
       // A move needs no telling: the post reads as one typed in Discord does
-      content: did ? `${name} ${did} ${text}` : text,
+      content: !did
+        ? text
+        : typeof did === "function"
+          ? `${did(name)} ${text}`
+          : `${name} ${did} ${text}`,
       allowedMentions: { users: [...users] },
     };
   },
