@@ -21,6 +21,9 @@ function readKey(file) {
   );
 }
 
+// The Firebase app made for the project
+const appName = (projectId) => `mirror-${projectId}`;
+
 function openDatabase({ projectId, credentials }) {
   let db = databases.get(projectId);
   if (db) return db;
@@ -32,7 +35,7 @@ function openDatabase({ projectId, credentials }) {
 
   const options = { projectId };
   if (!isEmulated) options.credential = cert(key);
-  const app = initializeApp(options, `mirror-${projectId}`);
+  const app = initializeApp(options, appName(projectId));
   // REST uses less memory than gRPC, and the host has little to spare
   db = initializeFirestore(app, { preferRest: true });
   // A corrupt old file can leave a field undefined, which must not make its
@@ -287,33 +290,77 @@ function openStore(config) {
       return (await chat().doc(id).get()).data() ?? null;
     },
 
-    // False, with nothing written, for a message that isn't stored
-    async editChat(id, { text, content, mentions, editedAt }) {
+    // False, with nothing written, for a message that isn't stored. Otherwise
+    // its game, the ids of the images it lost that had been copied, and the
+    // images it now has that haven't been. `images` left undefined changes none.
+    async editChat(id, { text, content, mentions, images, editedAt }) {
       const ref = chat().doc(id);
       return db.runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
         if (!snapshot.exists) return false;
         // Left undefined, the names from before the edit would be kept
         const { FieldValue } = require("firebase-admin/firestore");
-        transaction.update(ref, {
+        const fields = {
           text,
           content,
           mentions: mentions ?? FieldValue.delete(),
           editedAt,
+        };
+        const result = {
+          gameId: snapshot.get("gameId"),
+          removed: [],
+          missing: [],
+        };
+        if (images) {
+          const copied = new Map(
+            (snapshot.get("images") ?? [])
+              .filter(({ url }) => url)
+              .map((image) => [image.id, image.url]),
+          );
+          const kept = images.map((image) => ({
+            ...image,
+            url: copied.get(image.id) ?? null,
+          }));
+          fields.images = kept.length ? kept : FieldValue.delete();
+          kept.forEach((image) => copied.delete(image.id));
+          result.removed = [...copied.keys()];
+          result.missing = kept.filter(({ url }) => !url);
+        }
+        transaction.update(ref, fields);
+        return result;
+      });
+    },
+
+    // Says where the copy of a message's image is. False, with nothing written,
+    // when the message or the image isn't stored any more.
+    async setImageUrl(id, imageId, url) {
+      const ref = chat().doc(id);
+      return db.runTransaction(async (transaction) => {
+        const images = (await transaction.get(ref)).get("images") ?? [];
+        if (!images.some((image) => image.id === imageId)) return false;
+        transaction.update(ref, {
+          images: images.map((image) =>
+            image.id === imageId ? { ...image, url } : image,
+          ),
         });
         return true;
       });
     },
 
+    // The id and game of each deleted message that had images
     async deleteChat(ids) {
-      // A batch holds at most 500
-      for (let start = 0; start < ids.length; start += 500) {
-        const batch = db.batch();
-        ids
-          .slice(start, start + 500)
-          .forEach((id) => batch.delete(chat().doc(id)));
-        await batch.commit();
+      const pictured = [];
+      for (const id of ids) {
+        const ref = chat().doc(id);
+        const gameId = await db.runTransaction(async (transaction) => {
+          const snapshot = await transaction.get(ref);
+          if (!snapshot.exists) return null;
+          transaction.delete(ref);
+          return snapshot.get("images")?.length ? snapshot.get("gameId") : null;
+        });
+        if (gameId) pictured.push({ id, gameId });
       }
+      return pictured;
     },
 
     // Calls onRequest once for each pending request, as it appears. Returns a
@@ -380,4 +427,4 @@ function openStore(config) {
   };
 }
 
-module.exports = { openStore };
+module.exports = { appName, openStore };

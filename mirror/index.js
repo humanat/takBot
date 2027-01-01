@@ -17,9 +17,11 @@ const {
   setLiveLink,
 } = require("../util");
 const { buildGame, isHiddenWhileOngoing } = require("./build");
+const { openBucket } = require("./bucket");
 const { createChat } = require("./chat");
 const { loadConfig } = require("./config");
 const { discordFile, readDiscordFile, resolveDiscord } = require("./discord");
+const { createImages } = require("./images");
 const profiles = require("./profiles");
 const { createQueue } = require("./queue");
 const { createHandler, GAME_PARAMS } = require("./requests");
@@ -34,14 +36,15 @@ const JOINED_SEEK_MS = 60 * 60e3;
 
 // Bring one game's documents up to date with takBot's files. Rejects only
 // when the store does, so that only that is retried. onMovedOn is told when the
-// game written is no longer its channel's.
+// game written is no longer its channel's. images is null when none are kept.
 async function syncGame(
-  { store, config, client, onError = console.error, onMovedOn },
+  { store, config, client, images, onError = console.error, onMovedOn },
   { channelId, gameId },
 ) {
   const isChannelGone = () => !fs.existsSync(paths.channelDir(channelId));
   if (!fs.existsSync(paths.ptnFile(gameId))) {
     await store.deleteGame(gameId);
+    images?.removeGame(gameId);
     // The channel's earlier games are kept, though it's gone
     if (isChannelGone()) await store.markChannelGone(channelId);
     return;
@@ -364,13 +367,14 @@ function listen({
 }
 
 // Start mirroring, and listening for requests unless they're off. null, with
-// nothing started, when there's no config or it can't be used. log, onError and
-// setTimeout are for tests.
+// nothing started, when there's no config or it can't be used. openBucket, log,
+// onError and setTimeout are for tests.
 function start(
   client,
   {
     config,
     store,
+    openBucket: open = openBucket,
     log = console.log,
     onError = console.error,
     setTimeout,
@@ -388,6 +392,17 @@ function start(
   }
   log(`Mirroring to ${store.collection}`);
 
+  const bucket = config.chat !== false ? open(config) : null;
+  const images = bucket
+    ? createImages({
+        store,
+        bucket,
+        prefix: config.collectionPrefix,
+        onError,
+        setTimeout,
+      })
+    : null;
+
   let isStopped = false;
   const queue = createQueue({
     async run(job) {
@@ -400,7 +415,10 @@ function start(
           ? store.writeSeek(job.seekId, job.document)
           : store.deleteSeek(job.seekId);
       }
-      await syncGame({ store, config, client, onError, onMovedOn }, job);
+      await syncGame(
+        { store, config, client, images, onError, onMovedOn },
+        job,
+      );
     },
     setTimeout,
     onError,
@@ -465,7 +483,7 @@ function start(
   }
   const chat =
     config.chat !== false
-      ? createChat({ store, config, client, onError, setTimeout })
+      ? createChat({ store, config, client, images, onError, setTimeout })
       : null;
   const listeners = chat
     ? [

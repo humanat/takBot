@@ -46,6 +46,7 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 - `chat`: whether takBot mirrors the chat of a mirrored game's thread. `true` if left out.
 - `seeks`: whether takBot mirrors open games into the `seeks` collection, under the same prefix, for PTN Ninja to list. `true` if left out.
 - `seekPingRole`: a role ID, as a string of digits, which the post of an open game mentions, whether it came from `/tak` or PTN Ninja. `null`, or left out, pings nobody. It works whatever `seeks` says, and in any server that has the role, listed in `guilds` or not. A poster's open games ping at most once an hour in each server; the rest are posted without the mention, and a restart forgets the hour. The role must allow anyone to mention it, or takBot needs the "Mention @everyone, @here, and All Roles" permission: otherwise the mention shows but notifies nobody.
+- `storageBucket`: the name of the Firebase Storage bucket, such as `your-firebase-project.appspot.com`, where takBot keeps a copy of the images in the chat. The service account needs the Storage Object User role on that bucket. `null`, or left out, copies nothing, and images stay links that stop working after about a day; so does setting `chat` to `false`. Turning it off leaves the copies already made, to delete by hand.
 - `requests`: whether takBot acts on the requests PTN Ninja makes for players (moves, undos, draws, resignations, rematches and new games), in the `requests` collection under the same prefix. `true` if left out.
 
 Each open game posted in a listed server is mirrored while anyone can join it, unless it's blind or the channel it's in isn't visible to everyone. A joined one is marked with the game and who joined, and deleted one to two hours later. Setting `seeks` to `false`, or removing a server from `guilds`, leaves the documents already written, to delete by hand.
@@ -56,9 +57,17 @@ The messages people send in a mirrored game's thread or channel are mirrored int
 
 A message's `text` is plain: mentions are names and custom emoji are `:name:`. Each one also has:
 
-- `content`: the text as Discord holds it, with its formatting marks, mentions and custom emoji, and its attachments' addresses after it, cut at 4,000 characters.
+- `content`: the text as Discord holds it, with its formatting marks, mentions and custom emoji, and its attachments' addresses after it, cut at 4,000 characters. Those in `images` are left out, so it can be empty.
 - `mentions`: the names `content` refers to, as `{ users, roles, channels }`, each mapping IDs to names. A user's is their name in the server, or their username. It holds at most 50, and is left out, as is each empty map, when there are none.
-- `replyTo`: on a reply, the answered message's `id`, its author's `discordId` and `name`, and the first 120 characters of its `text`, or `{ id, gone: true }` if it couldn't be fetched. `discordId` is `null` for a webhook's message that isn't stored.
+- `replyTo`: on a reply, the answered message's `id`, its author's `discordId` and `name`, and the first 120 characters of its `text`, or `{ id, gone: true }` if it couldn't be fetched. `discordId` is `null` for a webhook's message that isn't stored. With a `storageBucket`, its images' addresses are left out of `text`, which is the first one's file name if nothing else is left.
+- `images`: with a `storageBucket`, the message's images, each with its `id`, `name`, `contentType`, `width`, `height`, `spoiler`, `link` (Discord's address, which expires) and `url` (the copy's address, or `null` until there is one). Left out when there are none.
+
+An image is a PNG, JPEG, GIF, WebP or AVIF attachment of at most 8 MB with a width and height, among the message's first 10. Any other attachment stays a link in `content`. takBot stores the message first, then copies its images one at a time to `chat/<game>/<message>/<attachment>`, under the same prefix, in the bucket. A failed copy is tried three times in all, unless Discord refuses it or it's over 8 MB; then the image keeps its `link` and a `null` `url`. An image's copy is deleted when it's edited out or its message is deleted, and a whole game's when the game is cancelled.
+
+A restart or stop can leave behind:
+
+- images with a `null` `url`, if their message was stored but they weren't copied yet. They aren't tried again, unless the message is edited.
+- copies nothing points to, if they weren't deleted yet, or if the message was deleted while takBot was down.
 
 Messages mirrored before takBot stored these have only `text`. A message sent from PTN Ninja has its `text` as its `content`.
 

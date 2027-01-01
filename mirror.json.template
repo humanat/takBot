@@ -7,5 +7,6 @@
   "chat": true,
   "seeks": true,
   "seekPingRole": null,
+  "storageBucket": null,
   "guilds": { "your-guild-id": { "homeChannelId": "000000000000000000" } }
 }

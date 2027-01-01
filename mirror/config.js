@@ -30,6 +30,7 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
     chat: true,
     seeks: true,
     seekPingRole: null,
+    storageBucket: null,
     ...parsed,
   };
   if (typeof config.projectId !== "string" || !config.projectId) {
@@ -72,6 +73,10 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
   const role = config.seekPingRole;
   if (role !== null && !(typeof role === "string" && /^\d+$/.test(role))) {
     throw invalid("seekPingRole must be a string of digits or null");
+  }
+  const bucket = config.storageBucket;
+  if (bucket !== null && !(typeof bucket === "string" && bucket)) {
+    throw invalid("storageBucket must be a bucket's name or null");
   }
   if (config.appUrl !== null) {
     if (

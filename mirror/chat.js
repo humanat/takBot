@@ -7,6 +7,7 @@ const paths = require("../paths");
 const util = require("../util");
 const { isHiddenWhileOngoing } = require("./build");
 const { resolveDiscord } = require("./discord");
+const { imagesOf } = require("./images");
 const { parsePtn } = require("./ptn");
 const { createQueue } = require("./queue");
 
@@ -25,9 +26,11 @@ const FAILED = Symbol("failed");
 const MAX_CAUGHT_UP = 1000;
 const PAGE_SIZE = 100;
 
-// The words, with the message's attachments after them
-function withAttachments(words, msg) {
-  const urls = [...(msg.attachments?.values() ?? [])].map(({ url }) => url);
+// The words, with the message's attachments after them, but for the images given
+function withAttachments(words, msg, images = []) {
+  const urls = [...(msg.attachments?.values() ?? [])]
+    .filter(({ id }) => !images.some((image) => image.id === id))
+    .map(({ url }) => url);
   return [words, ...urls]
     .filter(Boolean)
     .join("\n")
@@ -35,11 +38,12 @@ function withAttachments(words, msg) {
     .slice(0, MAX_TEXT_LENGTH);
 }
 
-// A message's words and attachments as plain text
-const storedText = (msg) =>
+// A message's words and attachments as plain text, but for the images given
+const storedText = (msg, images) =>
   withAttachments(
     (msg.cleanContent ?? "").replace(/<a?:(\w+):\d+>/g, ":$1:"),
     msg,
+    images,
   );
 
 // The kind and id of each mention in the text, in the order they appear
@@ -71,9 +75,10 @@ function nameOf(msg, kind, id, members) {
   return channel?.name;
 }
 
-// The message's text as Discord holds it, and the names it refers to
-function richOf(msg, members) {
-  const content = withAttachments(msg.content ?? "", msg);
+// The message's text as Discord holds it, and the names it refers to, with the
+// images given beside the text rather than in it
+function richOf(msg, { members, images = [] } = {}) {
+  const content = withAttachments(msg.content ?? "", msg, images);
   const mentions = {};
   let count = 0;
   for (const { kind, id } of mentionsIn(content)) {
@@ -84,7 +89,22 @@ function richOf(msg, members) {
     (mentions[kind] ??= {})[id] = name;
     count++;
   }
-  return count ? { content, mentions } : { content };
+  return {
+    content,
+    ...(count && { mentions }),
+    ...(images.length && { images }),
+  };
+}
+
+// What an edit can change that's the sender's doing: Discord can sign an
+// attachment's address anew at any time
+function isSameMessage(a, b) {
+  const idsOf = (msg) =>
+    [...(msg.attachments?.values() ?? [])]
+      .map(({ id }) => id)
+      .sort()
+      .join();
+  return (a.content ?? "") === (b.content ?? "") && idsOf(a) === idsOf(b);
 }
 
 // Whether the message is one a person typed to the channel
@@ -144,6 +164,8 @@ function createChat({
   store,
   config,
   client,
+  // Copies the messages' images, or null to leave them as links
+  images = null,
   onError = console.error,
   setTimeout,
 }) {
@@ -182,6 +204,29 @@ function createChat({
     setTimeout,
     onError: report,
   });
+
+  // The message's images to store and copy, if any are
+  const picturesIn = (msg) => (images ? imagesOf(msg) : []);
+
+  // The fields of a message that an edit replaces
+  const editOf = ({ text, content, mentions, images: pictures, editedAt }) => ({
+    text,
+    content,
+    mentions,
+    ...(images && { images: pictures ?? [] }),
+    editedAt,
+  });
+
+  // Change a stored message, and its copied images with it. Does nothing if it
+  // isn't stored.
+  async function edit(id, fields) {
+    const result = await store.editChat(id, editOf(fields));
+    if (!result || !images) return;
+    const { gameId, removed, missing } = result;
+    if (removed.length) images.remove({ id, gameId, imageIds: removed });
+    // Even if it's none, as one the message lost may be waiting to be copied
+    images.copy({ id, gameId, images: missing });
+  }
 
   // Who sent the message answered. A webhook's is one takBot may have posted
   // for PTN Ninja, and stored with its sender.
@@ -224,8 +269,9 @@ function createChat({
       return { id, gone: true };
     }
     const author = await answeredAuthor(answered);
-    const text = storedText(answered).slice(0, MAX_REPLY_LENGTH);
-    return { id, ...author, text };
+    const pictures = picturesIn(answered);
+    const text = storedText(answered, pictures) || pictures[0]?.name || "";
+    return { id, ...author, text: text.slice(0, MAX_REPLY_LENGTH) };
   }
 
   // The game the channel's chat belongs to now, or the one it was sent for,
@@ -296,17 +342,22 @@ function createChat({
   function write(id, document, { isCaughtUp = false, isEdited = false } = {}) {
     const entry = { document, isCaughtUp };
     unwritten.set(id, entry);
+    // Once the message is stored, as the copy's address goes into it. Not if an
+    // edit or deletion is waiting, as that sees to the images itself.
+    function copyImages({ gameId, images: pictures }) {
+      if (!pictures || unwritten.get(id) !== entry) return;
+      images?.copy({ id, gameId, images: pictures });
+    }
     queue.push(id, async () => {
       const message = await document;
       if (message) {
         if (isCaughtUp) {
           const isNew = await store.createChat(id, message);
-          if (!isNew && isEdited) {
-            const { text, content, mentions, editedAt } = message;
-            await store.editChat(id, { text, content, mentions, editedAt });
-          }
+          if (isNew) copyImages(message);
+          else if (isEdited) await edit(id, message);
         } else {
           await store.writeChat(id, message);
+          copyImages(message);
           if (message.via === "discord") noteLive(message.channelId, id);
         }
       }
@@ -317,7 +368,10 @@ function createChat({
   function remove(id) {
     heard?.add(id);
     unwritten.delete(id);
-    queue.push(id, () => store.deleteChat([id]));
+    queue.push(id, async () => {
+      const pictured = await store.deleteChat([id]);
+      if (images) pictured.forEach(images.removeMessage);
+    });
   }
 
   // Reads all it needs of the message before returning
@@ -438,7 +492,7 @@ function createChat({
           channelId,
           ...authorOf(msg, member),
           text,
-          ...richOf(msg, mentioned),
+          ...richOf(msg, { members: mentioned, images: picturesIn(msg) }),
           ...(replyTo && { replyTo }),
           createdAt: new Date(msg.createdTimestamp),
           editedAt: msg.editedTimestamp ? new Date(msg.editedTimestamp) : null,
@@ -452,6 +506,9 @@ function createChat({
     let after = lastId ?? "0";
     let left = MAX_CAUGHT_UP;
     while (left > 0 && !isStopped) {
+      // Or the images of page after page would pile up
+      if (images) await images.idle();
+      if (isStopped) return false;
       // Not kept in discord.js's cache, as there's little memory to spare
       const fetched = await channel.messages.fetch({
         limit: PAGE_SIZE,
@@ -504,7 +561,7 @@ function createChat({
       if (isElsewhere(msg)) return;
       const text = chatText(msg);
       if (!text) return;
-      const rich = richOf(msg);
+      const rich = richOf(msg, { images: picturesIn(msg) });
       create(msg, { text, rich, author: authorOf(msg), via: "discord" });
     }),
 
@@ -513,21 +570,19 @@ function createChat({
       // takBot's own posts are never taken from the gateway
       if (!isFromPerson(newMsg) || !hasGame(newMsg)) return;
       const text = chatText(newMsg);
-      const rich = richOf(newMsg);
       if (oldMsg.partial) {
         // Never edited, so it's something else about it that changed
         if (!newMsg.editedTimestamp) return;
       } else if (
-        chatText(oldMsg) === text &&
-        (!text || richOf(oldMsg).content === rich.content)
+        isSameMessage(oldMsg, newMsg) ||
+        (!text && !chatText(oldMsg))
       ) {
         return;
       }
       const { id } = newMsg;
       if (!text) return remove(id);
       const editedAt = new Date(newMsg.editedTimestamp ?? Date.now());
-      const { content, mentions } = rich;
-      const edit = { text, content, mentions, editedAt };
+      const rich = richOf(newMsg, { images: picturesIn(newMsg) });
       const entry = unwritten.get(id);
       if (entry) {
         const { document, isCaughtUp } = entry;
@@ -535,13 +590,13 @@ function createChat({
           id,
           document.then((message) => {
             if (!message) return message;
-            const { mentions: replaced, ...kept } = message;
+            const { mentions: _, images: __, ...kept } = message;
             return { ...kept, text, ...rich, editedAt };
           }),
           { isCaughtUp, isEdited: true },
         );
       } else {
-        queue.push(id, () => store.editChat(id, edit));
+        queue.push(id, () => edit(id, { text, ...rich, editedAt }));
       }
     }),
 
@@ -560,12 +615,16 @@ function createChat({
       create(msg, { text, rich, author, via: "app", gameId });
     }),
 
-    // Resolves once nothing is waiting to be written
-    idle: () => queue.idle(),
+    // Resolves once nothing is waiting to be written, and no image to be copied
+    async idle() {
+      await queue.idle();
+      await images?.idle();
+    },
 
     // Writes already under way finish; nothing else is written or retried
     stop() {
       isStopped = true;
+      images?.stop();
     },
   };
 }

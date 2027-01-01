@@ -286,6 +286,56 @@ test("a cancelled game is deleted", async (t) => {
   assert.deepStrictEqual(store.calls.slice(1), [["deleteGame", gameId]]);
 });
 
+test("a cancelled game's images go with its chat", async (t) => {
+  h.useTempRoot(t);
+  const { channel, gameId } = seed();
+  const order = [];
+  const store = fakeStore({ deleteGame: () => void order.push("chat") });
+  const images = { removeGame: (id) => void order.push(id) };
+  await end.execute(h.interaction(channel, ann()));
+  const context = { store, config, client: fakeClient(), images };
+  await mirrorModule.syncGame(context, { channelId: "900", gameId });
+  assert.deepStrictEqual(order, ["chat", gameId]);
+});
+
+test("images are kept only with a bucket, and with chat on", async (t) => {
+  h.useTempRoot(t);
+  for (const [chat, storageBucket] of [
+    [true, "b"],
+    [true, null],
+    [false, "b"],
+  ]) {
+    const { channel, gameId } = seed();
+    const removed = [];
+    const bucket = { removeAll: async (folder) => void removed.push(folder) };
+    const asked = [];
+    const store = fakeStore();
+    store.channelGames = async () => [];
+    const mirror = mirrorModule.start(
+      Object.assign(new EventEmitter(), fakeClient()),
+      {
+        config: { ...config, chat, storageBucket, collectionPrefix: "t_" },
+        store,
+        openBucket(given) {
+          asked.push(given.storageBucket);
+          return given.storageBucket && bucket;
+        },
+        log: () => {},
+        onError: () => {},
+        setTimeout: () => {},
+      },
+    );
+    await mirror.idle();
+    await end.execute(h.interaction(channel, ann()));
+    await mirror.idle();
+    await settle();
+    mirror.stop();
+    const isOn = chat && !!storageBucket;
+    assert.deepStrictEqual(removed, isOn ? [`t_chat/${gameId}/`] : []);
+    assert.deepStrictEqual(asked, chat ? [storageBucket] : []);
+  }
+});
+
 test("a deleted channel leaves an ended game, marked", async (t) => {
   h.useTempRoot(t);
   const { channel, gameId } = seed();

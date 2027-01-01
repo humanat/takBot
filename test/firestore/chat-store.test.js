@@ -65,9 +65,9 @@ test("editChat changes the text and when it was edited", async () => {
   await store.writeChat("edited", message());
 
   const editedAt = new Date("2026-01-02T04:00:00.000Z");
-  assert.strictEqual(
+  assert.deepStrictEqual(
     await store.editChat("edited", { text: "hi", editedAt }),
-    true,
+    { gameId: "g1", removed: [], missing: [] },
   );
 
   const data = await stored("edited");
@@ -125,6 +125,89 @@ test("deleteChat deletes those named, stored or not", async () => {
 
   assert.strictEqual((await chat("deleted").get()).exists, false);
   assert.strictEqual((await chat("spared").get()).exists, true);
+});
+
+const image = (id, url = null, link = `https://cdn/${id}`) => ({
+  id,
+  name: `${id}.png`,
+  contentType: "image/png",
+  width: 640,
+  height: 480,
+  spoiler: false,
+  link,
+  url,
+});
+
+test("setImageUrl sets one image's address", async () => {
+  const store = openTestStore();
+  const images = [image("5"), image("6")];
+  await store.writeChat("pictured", message({ images }));
+  assert.strictEqual(await store.setImageUrl("pictured", "6", "ours/6"), true);
+  assert.deepStrictEqual((await stored("pictured")).images, [
+    image("5"),
+    image("6", "ours/6"),
+  ]);
+});
+
+test("setImageUrl writes nothing for an image or message that isn't stored", async () => {
+  const store = openTestStore();
+  await store.writeChat("pictured-once", message({ images: [image("5")] }));
+  await store.writeChat("plain", message());
+  for (const id of ["pictured-once", "plain", "no-message"]) {
+    assert.strictEqual(await store.setImageUrl(id, "6", "ours/6"), false, id);
+  }
+  assert.deepStrictEqual((await stored("pictured-once")).images, [image("5")]);
+  assert.strictEqual("images" in (await stored("plain")), false);
+  assert.strictEqual(await stored("no-message"), undefined);
+});
+
+test("an edit keeps the addresses of the images it keeps", async () => {
+  const store = openTestStore();
+  const images = [image("5", "ours/5"), image("6", "ours/6"), image("7")];
+  await store.writeChat("edited-images", message({ images }));
+  const edit = { text: "hi", content: "hi", editedAt: new Date() };
+
+  // Left alone
+  assert.deepStrictEqual(await store.editChat("edited-images", edit), {
+    gameId: "g1",
+    removed: [],
+    missing: [],
+  });
+  assert.deepStrictEqual((await stored("edited-images")).images, images);
+
+  // One dropped with a copy, one without, one kept and one added
+  const result = await store.editChat("edited-images", {
+    ...edit,
+    images: [image("6", null, "https://cdn/6?new"), image("8")],
+  });
+  assert.deepStrictEqual(result, {
+    gameId: "g1",
+    removed: ["5"],
+    missing: [image("8")],
+  });
+  assert.deepStrictEqual((await stored("edited-images")).images, [
+    image("6", "ours/6", "https://cdn/6?new"),
+    image("8"),
+  ]);
+
+  // Cleared
+  assert.deepStrictEqual(
+    await store.editChat("edited-images", { ...edit, images: [] }),
+    { gameId: "g1", removed: ["6"], missing: [] },
+  );
+  assert.strictEqual("images" in (await stored("edited-images")), false);
+});
+
+test("deleteChat names the deleted messages that had images", async () => {
+  const store = openTestStore();
+  await store.writeChat("had-images", message({ images: [image("5")] }));
+  await store.writeChat("had-none", message());
+  assert.deepStrictEqual(
+    await store.deleteChat(["had-none", "had-images", "never-stored"]),
+    [{ id: "had-images", gameId: "g1" }],
+  );
+  assert.strictEqual(await stored("had-images"), undefined);
+  assert.strictEqual(await stored("had-none"), undefined);
 });
 
 test("setNextGame points the channel's earlier games at the latest", async () => {

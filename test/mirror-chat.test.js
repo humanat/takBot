@@ -31,6 +31,51 @@ function message(channel, content, { id = "1000", ...fields } = {}) {
 
 const attachments = (...urls) => new Map(urls.map((url) => [url, { url }]));
 
+const PNG = {
+  id: "5",
+  name: "board.png",
+  contentType: "image/png",
+  width: 640,
+  height: 480,
+  size: 1000,
+  spoiler: false,
+  url: "https://cdn/board.png?hm=1",
+};
+const PDF = {
+  id: "6",
+  name: "rules.pdf",
+  contentType: "application/pdf",
+  width: null,
+  height: null,
+  size: 1000,
+  spoiler: false,
+  url: "https://cdn/rules.pdf?hm=2",
+};
+const attached = (...all) => ({
+  attachments: new Map(all.map((attachment) => [attachment.id, attachment])),
+});
+// As it's stored
+const storedImage = (url = null, { id, url: link } = PNG) => ({
+  id,
+  name: "board.png",
+  contentType: "image/png",
+  width: 640,
+  height: 480,
+  spoiler: false,
+  link,
+  url,
+});
+
+// Records what's asked of it, as [method, argument], and copies nothing
+function fakeImages() {
+  const calls = [];
+  const images = { calls, idle: async () => {}, stop() {} };
+  for (const method of ["copy", "remove", "removeMessage"]) {
+    images[method] = (argument) => void calls.push([method, argument]);
+  }
+  return images;
+}
+
 // A store that keeps the chat in memory, and can be made to fail
 function fakeStore() {
   const store = {
@@ -63,23 +108,43 @@ function fakeStore() {
     async editChat(id, fields) {
       store.calls.push(["edit", id]);
       if (!store.docs.has(id)) return false;
-      const doc = { ...store.docs.get(id), ...fields };
+      const before = store.docs.get(id);
+      const doc = { ...before, ...fields };
       if (!doc.mentions) delete doc.mentions;
+      const had = before.images ?? [];
+      const urlOf = (image) => had.find(({ id }) => id === image.id)?.url;
+      const kept = (fields.images ?? []).map((image) => ({
+        ...image,
+        url: urlOf(image) ?? null,
+      }));
+      if (fields.images) doc.images = kept;
+      if (!doc.images?.length) delete doc.images;
       store.docs.set(id, doc);
-      return true;
+      const isDropped = ({ id }) => !kept.some((image) => image.id === id);
+      return {
+        gameId: doc.gameId,
+        removed: fields.images
+          ? had.filter((i) => i.url && isDropped(i)).map(({ id }) => id)
+          : [],
+        missing: kept.filter(({ url }) => !url),
+      };
     },
     async readChat(id) {
       return store.docs.get(id) ?? null;
     },
     async deleteChat(ids) {
       store.calls.push(["delete", ...ids]);
+      const had = ids
+        .filter((id) => store.docs.get(id)?.images)
+        .map((id) => ({ id, gameId: store.docs.get(id).gameId }));
       ids.forEach((id) => store.docs.delete(id));
+      return had;
     },
   };
   return store;
 }
 
-function setup(t, { seed, guild = GUILD } = {}) {
+function setup(t, { seed, guild = GUILD, images } = {}) {
   h.useTempRoot(t);
   const channel = h.fakeChannel(THREAD, "Ann-🆚-Bob");
   channel.guildId = guild;
@@ -101,6 +166,7 @@ function setup(t, { seed, guild = GUILD } = {}) {
     store,
     client,
     config: { guilds: { [GUILD]: {} } },
+    images,
     onError: (err) => errors.push(err.message),
     setTimeout: (callback) => void timers.push(callback),
   });
@@ -1219,4 +1285,257 @@ test("a message sent from PTN Ninja stores its text as content", async (t) => {
   assert.strictEqual(doc.content, ":tak: @Alice");
   assert.strictEqual(doc.content, doc.text);
   assert.strictEqual("mentions" in doc, false);
+});
+
+test("an image is stored beside the text, not in it", async (t) => {
+  const { channel, store, chat, drain } = setup(t, { images: fakeImages() });
+  chat.onCreate(message(channel, "look", attached(PNG, PDF)));
+  await drain();
+  const { text, content, images } = store.docs.get("1000");
+  assert.strictEqual(content, `look\n${PDF.url}`);
+  assert.deepStrictEqual(images, [storedImage()]);
+  assert.strictEqual(text, `look\n${PNG.url}\n${PDF.url}`);
+});
+
+test("a message of only an image has empty content", async (t) => {
+  const { channel, store, chat, drain } = setup(t, { images: fakeImages() });
+  chat.onCreate(message(channel, "", attached(PNG)));
+  await drain();
+  const { text, content } = store.docs.get("1000");
+  assert.deepStrictEqual({ text, content }, { text: PNG.url, content: "" });
+});
+
+test("a message with no images has no images field", async (t) => {
+  const images = fakeImages();
+  const { channel, store, chat, drain } = setup(t, { images });
+  chat.onCreate(message(channel, "look", attached(PDF)));
+  await drain();
+  assert.strictEqual("images" in store.docs.get("1000"), false);
+  assert.deepStrictEqual(images.calls, []);
+});
+
+test("the message is written though its image can't be copied", async (t) => {
+  const { createImages } = require("../mirror/images");
+  const failures = [];
+  const images = createImages({
+    store: {},
+    bucket: {},
+    prefix: "",
+    onError: (err) => failures.push(err.message),
+    fetch: async () => {
+      throw new Error("offline");
+    },
+    setTimeout: () => {},
+  });
+  const { channel, store, errors, chat } = setup(t, { images });
+  chat.onCreate(message(channel, "look", attached(PNG)));
+  await settle();
+  await settle();
+  assert.deepStrictEqual(store.docs.get("1000").images, [storedImage()]);
+  assert.strictEqual(failures.length, 1);
+  assert.deepStrictEqual(errors, []);
+  chat.stop();
+});
+
+test("copying waits for the message's write", async (t) => {
+  const images = fakeImages();
+  const { channel, game, store, chat, drain } = setup(t, { images });
+  store.failures = 1;
+  chat.onCreate(message(channel, "look", attached(PNG)));
+  await settle();
+  assert.deepStrictEqual(store.calls, [["write", "1000"]]);
+  assert.deepStrictEqual(images.calls, []);
+  await drain();
+  assert.deepStrictEqual(images.calls, [
+    ["copy", { id: "1000", gameId: game.gameId, images: [storedImage()] }],
+  ]);
+});
+
+test("an edit that removes an image removes its file, and keeps the other's address", async (t) => {
+  const images = fakeImages();
+  const { channel, game, store, chat, drain } = setup(t, { images });
+  const other = { ...PNG, id: "7", url: "https://cdn/7?hm=1" };
+  const added = { ...PNG, id: "8", url: "https://cdn/8?hm=1" };
+  const first = message(channel, "look", attached(PNG, other));
+  chat.onCreate(first);
+  await drain();
+  store.docs.get("1000").images.forEach((image) => {
+    image.url = `https://ours/${image.id}`;
+  });
+  images.calls.length = 0;
+
+  const fields = { ...attached(other, added), ...editedAt(SENT + 5) };
+  chat.onUpdate(first, message(channel, "look", fields));
+  await drain();
+  const { gameId } = game;
+  assert.deepStrictEqual(store.docs.get("1000").images, [
+    storedImage("https://ours/7", other),
+    storedImage(null, added),
+  ]);
+  assert.deepStrictEqual(images.calls, [
+    ["remove", { id: "1000", gameId, imageIds: ["5"] }],
+    ["copy", { id: "1000", gameId, images: [storedImage(null, added)] }],
+  ]);
+});
+
+test("an edit before the first write is landed copies only what's left", async (t) => {
+  const images = fakeImages();
+  const { channel, store, chat, drain } = setup(t, { images });
+  const other = { ...PNG, id: "7", url: "https://cdn/7?hm=1" };
+  // The write is under way as the edit comes
+  const { writeChat } = store;
+  let land;
+  store.writeChat = async (...args) => {
+    store.writeChat = writeChat;
+    await new Promise((resolve) => (land = resolve));
+    return writeChat(...args);
+  };
+  const first = message(channel, "look", attached(PNG, other));
+  chat.onCreate(first);
+  await settle();
+  const fields = { ...attached(other), ...editedAt(SENT + 5) };
+  chat.onUpdate(first, message(channel, "look", fields));
+  land();
+  await drain();
+  const left = [storedImage(null, other)];
+  assert.deepStrictEqual(store.docs.get("1000").images, left);
+  assert.deepStrictEqual(
+    images.calls.map(([method, { images }]) => [method, images]),
+    [["copy", left]],
+  );
+
+  chat.onCreate(message(channel, "one", { id: "1001", ...attached(PNG) }));
+  chat.onUpdate(
+    message(channel, "one", { id: "1001", ...attached(PNG) }),
+    message(channel, "none", { id: "1001", ...editedAt(SENT + 5) }),
+  );
+  await drain();
+  assert.strictEqual("images" in store.docs.get("1001"), false);
+});
+
+test("a new signature on the same attachment is no edit", async (t) => {
+  const { channel, store, chat, drain } = setup(t, { images: fakeImages() });
+  const resigned = (attachment) => ({
+    ...attachment,
+    url: attachment.url.replace(/hm=.*/, "hm=new"),
+  });
+  const first = message(channel, "look", attached(PNG, PDF));
+  const second = message(channel, "look", {
+    ...attached(resigned(PNG), resigned(PDF)),
+    ...editedAt(SENT + 5),
+  });
+  chat.onUpdate(first, second);
+  await drain();
+  assert.deepStrictEqual(store.calls, []);
+});
+
+test("deleting a message removes its files; one with no images asks for nothing", async (t) => {
+  const images = fakeImages();
+  const { channel, game, chat, drain } = setup(t, { images });
+  const pictured = message(channel, "look", attached(PNG));
+  const plain = message(channel, "hi", { id: "1001" });
+  chat.onCreate(pictured);
+  chat.onCreate(plain);
+  await drain();
+  images.calls.length = 0;
+  chat.onDelete(pictured);
+  chat.onDelete(plain);
+  await drain();
+  assert.deepStrictEqual(images.calls, [
+    ["removeMessage", { id: "1000", gameId: game.gameId }],
+  ]);
+});
+
+test("an edit that leaves no chat removes the message's files", async (t) => {
+  const images = fakeImages();
+  const { channel, game, chat, drain } = setup(t, { images });
+  const first = message(channel, "look", attached(PNG));
+  chat.onCreate(first);
+  await drain();
+  images.calls.length = 0;
+  chat.onUpdate(first, message(channel, "a1", editedAt(SENT + 5)));
+  await drain();
+  assert.deepStrictEqual(images.calls, [
+    ["removeMessage", { id: "1000", gameId: game.gameId }],
+  ]);
+});
+
+test("a caught-up message's images are copied; one already stored isn't copied again", async (t) => {
+  const images = fakeImages();
+  const { channel, game, store, chat, drain } = setup(t, { images });
+  store.docs.set("1", { gameId: game.gameId, images: [storedImage()] });
+  history(channel, [
+    later(channel, 1, attached(PNG)),
+    later(channel, 2, attached(PNG)),
+  ]);
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.deepStrictEqual(images.calls, [
+    ["copy", { id: "2", gameId: game.gameId, images: [storedImage()] }],
+  ]);
+  assert.strictEqual(store.docs.get("2").content, "m2");
+});
+
+test("no more is caught up while a page's images are being copied", async (t) => {
+  const images = fakeImages();
+  let copied;
+  images.idle = () =>
+    images.calls.length
+      ? new Promise((resolve) => (copied = resolve))
+      : Promise.resolve();
+  const { channel, chat } = setup(t, { images });
+  const sent = Array.from({ length: 101 }, (_, i) => later(channel, i + 1));
+  Object.assign(sent[0], attached(PNG));
+  const asked = history(channel, sent);
+  const done = chat.catchUp([THREAD]);
+  await settle();
+  await settle();
+  assert.deepStrictEqual(asked, ["0"]);
+  // Nothing of the page is left to do over
+  assert.strictEqual(lastId(), "100");
+  images.calls.length = 0;
+  copied();
+  await done;
+  assert.deepStrictEqual(asked, ["0", "100"]);
+});
+
+test("a reply to a bare image names the file", async (t) => {
+  const { channel, store, chat, drain } = setup(t, { images: fakeImages() });
+  const bare = message(channel, "", { id: "500", ...attached(PNG) });
+  chat.onCreate(reply(channel, bare));
+  const captioned = message(channel, "mine", { id: "500", ...attached(PNG) });
+  chat.onCreate(reply(channel, captioned, { id: "1001" }));
+  await drain();
+  assert.strictEqual(store.docs.get("1000").replyTo.text, "board.png");
+  assert.strictEqual(store.docs.get("1001").replyTo.text, "mine");
+});
+
+test("without a bucket, attachments are stored as they were", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const both = `look\n${PNG.url}\n${PDF.url}`;
+  const first = message(channel, "look", attached(PNG, PDF));
+  chat.onCreate(first);
+  await drain();
+  const doc = store.docs.get("1000");
+  assert.strictEqual(doc.content, both);
+  assert.strictEqual(doc.text, both);
+  assert.strictEqual("images" in doc, false);
+
+  const fields = { ...attached(PNG), ...editedAt(SENT + 5) };
+  const second = message(channel, "look", fields);
+  chat.onUpdate(first, second);
+  await drain();
+  assert.strictEqual(store.docs.get("1000").content, `look\n${PNG.url}`);
+  assert.strictEqual("images" in store.docs.get("1000"), false);
+  chat.onDelete(second);
+  await drain();
+  assert.strictEqual(store.docs.size, 0);
+});
+
+test("stopping the chat stops its images", (t) => {
+  const images = fakeImages();
+  let stops = 0;
+  images.stop = () => stops++;
+  setup(t, { images }).chat.stop();
+  assert.strictEqual(stops, 1);
 });

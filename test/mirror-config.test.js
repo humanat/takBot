@@ -44,7 +44,32 @@ test("the optional settings have defaults", (t) => {
     chat: true,
     seeks: true,
     seekPingRole: null,
+    storageBucket: null,
   });
+});
+
+test("storageBucket is a bucket's name or nothing", (t) => {
+  const load = (storageBucket) =>
+    loadConfig(
+      configFile(
+        t,
+        JSON.stringify({
+          projectId: "demo-takbot",
+          collectionPrefix: "",
+          storageBucket,
+        }),
+      ),
+    ).storageBucket;
+  assert.strictEqual(load(undefined), null);
+  assert.strictEqual(load(null), null);
+  assert.strictEqual(load("b.appspot.com"), "b.appspot.com");
+  for (const refused of [5, "", false, {}]) {
+    assert.throws(
+      () => load(refused),
+      { message: "mirror.json: storageBucket must be a bucket's name or null" },
+      JSON.stringify(refused),
+    );
+  }
 });
 
 test("seekPingRole keeps a role ID", (t) => {
