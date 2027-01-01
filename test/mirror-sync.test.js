@@ -309,6 +309,7 @@ test("images are kept only with a bucket, and with chat on", async (t) => {
     const removed = [];
     const bucket = { removeAll: async (folder) => void removed.push(folder) };
     const asked = [];
+    const logged = [];
     const store = fakeStore();
     store.channelGames = async () => [];
     const mirror = mirrorModule.start(
@@ -320,7 +321,7 @@ test("images are kept only with a bucket, and with chat on", async (t) => {
           asked.push(given.storageBucket);
           return given.storageBucket && bucket;
         },
-        log: () => {},
+        log: (line) => void logged.push(line),
         onError: () => {},
         setTimeout: () => {},
       },
@@ -333,6 +334,12 @@ test("images are kept only with a bucket, and with chat on", async (t) => {
     const isOn = chat && !!storageBucket;
     assert.deepStrictEqual(removed, isOn ? [`t_chat/${gameId}/`] : []);
     assert.deepStrictEqual(asked, chat ? [storageBucket] : []);
+    assert.deepStrictEqual(
+      logged,
+      isOn
+        ? ["Mirroring to t_gamesPublic", "Copying chat images to b"]
+        : ["Mirroring to t_gamesPublic"],
+    );
   }
 });
 

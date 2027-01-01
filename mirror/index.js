@@ -393,6 +393,8 @@ function start(
   log(`Mirroring to ${store.collection}`);
 
   const bucket = config.chat !== false ? open(config) : null;
+  // Said at the start, since nothing else shows whether images are copied
+  if (bucket) log(`Copying chat images to ${config.storageBucket}`);
   const images = bucket
     ? createImages({
         store,
