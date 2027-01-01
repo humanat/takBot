@@ -1127,6 +1127,16 @@ test("a seek's post pings the role, and only the role", async (t) => {
   assert.deepStrictEqual(allowedMentions, PINGED);
 });
 
+test("a ping role that is the server's own id is never mentioned", async (t) => {
+  const { home, post } = pingSetup(t);
+  // The @everyone role has its guild's id, and is among its roles
+  home.guild.id = "123";
+  await post();
+  const [{ content, allowedMentions }] = home.sent;
+  assert.strictEqual(content, PLAIN);
+  assert.deepStrictEqual(allowedMentions, { parse: [] });
+});
+
 test("a second seek within the hour isn't pinged; one after it is", async (t) => {
   const { home, pingsAt } = pingSetup(t);
   const now = Date.now();

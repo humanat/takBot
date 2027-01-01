@@ -60,6 +60,8 @@ function setPingRole(role) {
 // Whether a post by this guild:member is to mention the role
 function shouldPing(guild, poster, now) {
   if (!pingRole || !guild.roles.cache.has(pingRole)) return false;
+  // The @everyone role has its guild's id
+  if (pingRole === guild.id) return false;
   return !(now - pinged.get(poster) < SEEK_PING_COOLDOWN_MS);
 }
 

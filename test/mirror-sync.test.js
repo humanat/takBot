@@ -1539,3 +1539,20 @@ test("the mirror's start sets the role seeks ping, mirrored or not", async (t) =
   await post({ size: 5 }, h.fakeMember("222", "Bob"));
   assert.ok(!home.sent[1].content.includes("<@&"));
 });
+
+test("the role seeks ping is set though the store can't be opened", async (t) => {
+  const { home, post } = seekWorld(t);
+  home.guild.roles = { cache: new Map([["123", {}]]) };
+  t.after(() => seeks.setPingRole(null));
+  const errors = [];
+  const mirror = mirrorModule.start(fakeClient(), {
+    // Without credentials, or a store given, there's none to open
+    config: { ...seekConfig, projectId: "demo-takbot", seekPingRole: "123" },
+    log: () => {},
+    onError: (err) => errors.push(err.message),
+  });
+  assert.strictEqual(mirror, null);
+  assert.deepStrictEqual(errors, ["mirror.json: credentials is required"]);
+  await post();
+  assert.match(home.sent[0].content, / <@&123>$/);
+});
