@@ -287,6 +287,7 @@ test("a chat requested is posted and mirrored", async (t) => {
     name: "Ann",
     avatar: "ann.png",
     text: "gg",
+    content: "gg",
     editedAt: null,
     plyIndex: 0,
     via: "app",

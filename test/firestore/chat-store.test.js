@@ -76,6 +76,39 @@ test("editChat changes the text and when it was edited", async () => {
   assert.strictEqual(data.name, "Alice");
 });
 
+test("an edit replaces the text, content and mentions, and drops mentions when there are none", async () => {
+  const store = openTestStore();
+  await store.writeChat(
+    "rich",
+    message({
+      content: "<@1>",
+      mentions: { users: { 1: "Alice" }, roles: { 7: "judges" } },
+    }),
+  );
+
+  const editedAt = new Date("2026-01-02T04:00:00.000Z");
+  const edit = { text: "#games", content: "<#9>", editedAt };
+  await store.editChat("rich", {
+    ...edit,
+    mentions: { channels: { 9: "games" } },
+  });
+  let data = await stored("rich");
+  assert.strictEqual(data.content, "<#9>");
+  assert.deepStrictEqual(data.mentions, { channels: { 9: "games" } });
+
+  await store.editChat("rich", { ...edit, mentions: undefined });
+  data = await stored("rich");
+  assert.strictEqual("mentions" in data, false);
+  assert.strictEqual(data.text, "#games");
+});
+
+test("readChat gives a stored message, or null", async () => {
+  const store = openTestStore();
+  await store.writeChat("read", message());
+  assert.strictEqual((await store.readChat("read")).name, "Alice");
+  assert.strictEqual(await store.readChat("never"), null);
+});
+
 test("editChat creates nothing for a message it hasn't stored", async () => {
   const edit = { text: "hi", editedAt: new Date() };
   assert.strictEqual(await openTestStore().editChat("unknown", edit), false);

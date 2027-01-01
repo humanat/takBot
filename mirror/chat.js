@@ -13,6 +13,10 @@ const { createQueue } = require("./queue");
 // Default and Reply
 const CHAT_TYPES = [0, 19];
 const MAX_TEXT_LENGTH = 4000;
+const MAX_MENTIONS = 50;
+const MAX_REPLY_LENGTH = 120;
+// A user's (<@id>, <@!id>), a role's (<@&id>) or a channel's (<#id>)
+const MENTION = /<(@[!&]?|#)(\d+)>/g;
 const MAX_WAITING = 500;
 const DROP_REPORT_MS = 60e3;
 // The game couldn't be looked up, as against there being none to mirror
@@ -21,15 +25,66 @@ const FAILED = Symbol("failed");
 const MAX_CAUGHT_UP = 1000;
 const PAGE_SIZE = 100;
 
-// A message's words and attachments as they're stored
-function storedText(msg) {
-  const content = (msg.cleanContent ?? "").replace(/<a?:(\w+):\d+>/g, ":$1:");
+// The words, with the message's attachments after them
+function withAttachments(words, msg) {
   const urls = [...(msg.attachments?.values() ?? [])].map(({ url }) => url);
-  return [content, ...urls]
+  return [words, ...urls]
     .filter(Boolean)
     .join("\n")
     .trim()
     .slice(0, MAX_TEXT_LENGTH);
+}
+
+// A message's words and attachments as plain text
+const storedText = (msg) =>
+  withAttachments(
+    (msg.cleanContent ?? "").replace(/<a?:(\w+):\d+>/g, ":$1:"),
+    msg,
+  );
+
+// The kind and id of each mention in the text, in the order they appear
+const mentionsIn = (content) =>
+  [...content.matchAll(MENTION)].map(([, mark, id]) => ({
+    kind: mark === "#" ? "channels" : mark === "@&" ? "roles" : "users",
+    id,
+  }));
+
+// What the server calls whoever or whatever is mentioned, if that's known.
+// `members` holds those asked for because they weren't cached.
+function nameOf(msg, kind, id, members) {
+  const { mentions, guild, client } = msg;
+  if (kind === "users") {
+    const member =
+      members?.get(id) ??
+      mentions?.members?.get(id) ??
+      guild?.members.cache.get(id);
+    const user = mentions?.users?.get(id) ?? client?.users?.cache.get(id);
+    return member?.displayName ?? user?.username;
+  }
+  if (kind === "roles") {
+    return (mentions?.roles?.get(id) ?? guild?.roles.cache.get(id))?.name;
+  }
+  const channel =
+    mentions?.channels?.get(id) ??
+    guild?.channels.cache.get(id) ??
+    client?.channels?.cache?.get(id);
+  return channel?.name;
+}
+
+// The message's text as Discord holds it, and the names it refers to
+function richOf(msg, members) {
+  const content = withAttachments(msg.content ?? "", msg);
+  const mentions = {};
+  let count = 0;
+  for (const { kind, id } of mentionsIn(content)) {
+    if (count === MAX_MENTIONS) break;
+    if (mentions[kind]?.[id] !== undefined) continue;
+    const name = nameOf(msg, kind, id, members);
+    if (name === undefined) continue;
+    (mentions[kind] ??= {})[id] = name;
+    count++;
+  }
+  return count ? { content, mentions } : { content };
 }
 
 // Whether the message is one a person typed to the channel
@@ -128,6 +183,44 @@ function createChat({
     onError: report,
   });
 
+  // Who sent the message answered. A webhook's is one takBot may have posted
+  // for PTN Ninja, and stored with its sender.
+  async function answeredAuthor(msg) {
+    const { id, username } = msg.author;
+    if (!msg.webhookId) {
+      const member =
+        msg.member ??
+        (await msg.guild?.members.fetch(id).catch(() => null)) ??
+        null;
+      return { discordId: id, name: member?.displayName ?? username };
+    }
+    let stored = null;
+    try {
+      stored = await store.readChat(msg.id);
+    } catch (err) {
+      report(err);
+    }
+    return {
+      discordId: stored?.discordId ?? null,
+      name: stored?.name ?? username,
+    };
+  }
+
+  // What the message replies to, or null if it isn't a reply. Never rejects.
+  async function replyOf(msg) {
+    const id = msg.type === 19 && msg.reference?.messageId;
+    if (!id) return null;
+    let answered;
+    try {
+      answered = await msg.fetchReference();
+    } catch {
+      return { id, gone: true };
+    }
+    const author = await answeredAuthor(answered);
+    const text = storedText(answered).slice(0, MAX_REPLY_LENGTH);
+    return { id, ...author, text };
+  }
+
   // The game the channel's chat belongs to now, or the one it was sent for,
   // null when there's none to mirror, or FAILED, once reported, when that
   // couldn't be found out
@@ -202,8 +295,8 @@ function createChat({
         if (isCaughtUp) {
           const isNew = await store.createChat(id, message);
           if (!isNew && isEdited) {
-            const { text, editedAt } = message;
-            await store.editChat(id, { text, editedAt });
+            const { text, content, mentions, editedAt } = message;
+            await store.editChat(id, { text, content, mentions, editedAt });
           }
         } else {
           await store.writeChat(id, message);
@@ -221,25 +314,32 @@ function createChat({
   }
 
   // Reads all it needs of the message before returning
-  function create(msg, { text, author, via, gameId }) {
+  function create(msg, { text, rich, author, via, gameId }) {
     const { channelId } = msg;
     heard?.add(msg.id);
     const message = {
       channelId,
       ...author,
       text,
+      ...rich,
       createdAt: new Date(msg.createdTimestamp),
       editedAt: null,
       via,
     };
-    const document = gameOf(channelId, gameId)
-      .then((game) => game && { ...message, ...game })
-      .catch((err) => {
-        report(err);
-        return null;
-      });
-    write(msg.id, document);
+    const document = gameOf(channelId, gameId).then(async (game) => {
+      if (!game) return null;
+      const replyTo = await replyOf(msg);
+      return { ...message, ...(replyTo && { replyTo }), ...game };
+    });
+    write(msg.id, orNothing(document));
   }
+
+  // A message that couldn't be put together is reported, and left unwritten
+  const orNothing = (document) =>
+    document.catch((err) => {
+      report(err);
+      return null;
+    });
 
   // Another server's messages are no concern of the store's
   const isElsewhere = (msg) =>
@@ -283,39 +383,63 @@ function createChat({
 
     // A fetched message comes without its author's membership of the server
     const members = new Map();
-    function memberOf(msg) {
-      if (msg.member || !msg.guild) return msg.member;
-      const { id } = msg.author;
+    function memberById(guild, id) {
       if (!members.has(id)) {
         // They may have left it
         members.set(
           id,
-          msg.guild.members.fetch(id).catch(() => null),
+          guild.members.fetch(id).catch(() => null),
         );
       }
       return members.get(id);
     }
+    const memberOf = (msg) =>
+      msg.member || !msg.guild
+        ? msg.member
+        : memberById(msg.guild, msg.author.id);
 
-    async function caughtUp(msg) {
+    // Those the message mentions who aren't cached, for their names there
+    async function mentionedMembers(msg) {
+      const found = new Map();
+      if (!msg.guild) return found;
+      const ids = mentionsIn(richOf(msg).content)
+        .filter(({ kind }) => kind === "users")
+        .map(({ id }) => id);
+      for (const id of [...new Set(ids)].slice(0, MAX_MENTIONS)) {
+        if (msg.guild.members.cache.has(id)) continue;
+        const member = await memberById(msg.guild, id);
+        if (member) found.set(id, member);
+      }
+      return found;
+    }
+
+    // Handed to the queue before anything is asked of Discord, so that an edit
+    // or deletion heard meanwhile still reaches it
+    function caughtUp(msg) {
       const text = chatText(msg);
-      if (!text) return;
+      if (!text || heard.has(msg.id)) return;
       const game = games.findLast(
         ({ createdAt }) => createdAt.getTime() <= msg.createdTimestamp,
       );
       if (!game) return;
-      const member = await memberOf(msg);
-      if (isStopped || heard.has(msg.id)) return;
-      const message = {
-        gameId: game.gameId,
-        channelId,
-        ...authorOf(msg, member),
-        text,
-        createdAt: new Date(msg.createdTimestamp),
-        editedAt: msg.editedTimestamp ? new Date(msg.editedTimestamp) : null,
-        plyIndex: null,
-        via: "discord",
+      const document = async () => {
+        const member = await memberOf(msg);
+        const mentioned = await mentionedMembers(msg);
+        const replyTo = await replyOf(msg);
+        return {
+          gameId: game.gameId,
+          channelId,
+          ...authorOf(msg, member),
+          text,
+          ...richOf(msg, mentioned),
+          ...(replyTo && { replyTo }),
+          createdAt: new Date(msg.createdTimestamp),
+          editedAt: msg.editedTimestamp ? new Date(msg.editedTimestamp) : null,
+          plyIndex: null,
+          via: "discord",
+        };
       };
-      write(msg.id, Promise.resolve(message), { isCaughtUp: true });
+      write(msg.id, orNothing(document()), { isCaughtUp: true });
     }
 
     let after = lastId ?? "0";
@@ -331,7 +455,7 @@ function createChat({
         BigInt(a.id) < BigInt(b.id) ? -1 : 1,
       );
       const taken = page.slice(0, left);
-      for (const msg of taken) await caughtUp(msg);
+      taken.forEach(caughtUp);
       left -= taken.length;
       // Before more are fetched, or the queue would overflow and drop some
       await queue.idle();
@@ -372,7 +496,8 @@ function createChat({
       if (isElsewhere(msg)) return;
       const text = chatText(msg);
       if (!text) return;
-      create(msg, { text, author: authorOf(msg), via: "discord" });
+      const rich = richOf(msg);
+      create(msg, { text, rich, author: authorOf(msg), via: "discord" });
     }),
 
     onUpdate: safely((oldMsg, newMsg) => {
@@ -380,25 +505,35 @@ function createChat({
       // takBot's own posts are never taken from the gateway
       if (!isFromPerson(newMsg) || !hasGame(newMsg)) return;
       const text = chatText(newMsg);
+      const rich = richOf(newMsg);
       if (oldMsg.partial) {
         // Never edited, so it's something else about it that changed
         if (!newMsg.editedTimestamp) return;
-      } else if (chatText(oldMsg) === text) {
+      } else if (
+        chatText(oldMsg) === text &&
+        (!text || richOf(oldMsg).content === rich.content)
+      ) {
         return;
       }
       const { id } = newMsg;
       if (!text) return remove(id);
       const editedAt = new Date(newMsg.editedTimestamp ?? Date.now());
+      const { content, mentions } = rich;
+      const edit = { text, content, mentions, editedAt };
       const entry = unwritten.get(id);
       if (entry) {
         const { document, isCaughtUp } = entry;
         write(
           id,
-          document.then((message) => message && { ...message, text, editedAt }),
+          document.then((message) => {
+            if (!message) return message;
+            const { mentions: replaced, ...kept } = message;
+            return { ...kept, text, ...rich, editedAt };
+          }),
           { isCaughtUp, isEdited: true },
         );
       } else {
-        queue.push(id, () => store.editChat(id, { text, editedAt }));
+        queue.push(id, () => store.editChat(id, edit));
       }
     }),
 
@@ -412,7 +547,9 @@ function createChat({
       const text = storedText(msg);
       if (!text) return;
       const author = { discordId, name, avatar };
-      create(msg, { text, author, via: "app", gameId });
+      // Posted with nothing in it for Discord to mark up or ping
+      const rich = { content: text };
+      create(msg, { text, rich, author, via: "app", gameId });
     }),
 
     // Resolves once nothing is waiting to be written
@@ -425,4 +562,4 @@ function createChat({
   };
 }
 
-module.exports = { chatText, createChat };
+module.exports = { chatText, createChat, richOf };

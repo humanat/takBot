@@ -63,8 +63,13 @@ function fakeStore() {
     async editChat(id, fields) {
       store.calls.push(["edit", id]);
       if (!store.docs.has(id)) return false;
-      store.docs.set(id, { ...store.docs.get(id), ...fields });
+      const doc = { ...store.docs.get(id), ...fields };
+      if (!doc.mentions) delete doc.mentions;
+      store.docs.set(id, doc);
       return true;
+    },
+    async readChat(id) {
+      return store.docs.get(id) ?? null;
     },
     async deleteChat(ids) {
       store.calls.push(["delete", ...ids]);
@@ -170,6 +175,7 @@ test("a message is written with every field, then after the game ends and a rema
     name: "Ann",
     avatar: "https://cdn/ann.png?size=128",
     text: "hello",
+    content: "hello",
     createdAt: new Date(SENT),
     editedAt: null,
     plyIndex: 3,
@@ -507,6 +513,7 @@ test("catching up writes what came after the last one mirrored", async (t) => {
     name: "Ann",
     avatar: "https://cdn/ann.png?size=128",
     text: "m3",
+    content: "m3",
     createdAt: new Date(sent[2].createdTimestamp),
     editedAt: null,
     plyIndex: null,
@@ -844,4 +851,298 @@ test("catching up keeps nothing it fetches in the cache", async (t) => {
   };
   await chat.catchUp([THREAD]);
   assert.deepStrictEqual(asked, [{ limit: 100, after: "0", cache: false }]);
+});
+
+// A server knowing of Alice, a role and a channel, as discord.js caches them
+const guild = (members = [["1", { displayName: "Alice" }]]) => ({
+  members: {
+    cache: new Map(members),
+    async fetch() {
+      throw h.discordError(10007);
+    },
+  },
+  roles: { cache: new Map([["7", { name: "judges" }]]) },
+  channels: { cache: new Map([["9", { name: "games" }]]) },
+});
+
+const RAW = "**hi** <@1> and <#9> <:tak:5>";
+const CLEAN = "**hi** @Alice and #games <:tak:5>";
+const NAMES = { users: { 1: "Alice" }, channels: { 9: "games" } };
+
+test("a message keeps its raw text and the names it mentions", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  chat.onCreate(message(channel, RAW, { cleanContent: CLEAN, guild: guild() }));
+  await drain();
+  const { text, content, mentions } = store.docs.get("1000");
+  assert.deepStrictEqual(
+    { text, content, mentions },
+    { text: "**hi** @Alice and #games :tak:", content: RAW, mentions: NAMES },
+  );
+});
+
+test("only what the text refers to is kept", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  // As a reply's ping is: mentioned, but nowhere in the text
+  const mentions = { users: new Map([["2", { username: "bo" }]]) };
+  chat.onCreate(
+    message(channel, "<@&7> <@!3>", {
+      guild: guild(),
+      mentions: {
+        users: new Map([...mentions.users, ["3", { username: "cy" }]]),
+      },
+    }),
+  );
+  await drain();
+  assert.deepStrictEqual(store.docs.get("1000").mentions, {
+    users: { 3: "cy" },
+    roles: { 7: "judges" },
+  });
+});
+
+test("a message with no mentions has no mentions field", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  // One that can't be named counts for nothing
+  chat.onCreate(message(channel, "hi <@404> <#405>", { guild: guild() }));
+  await drain();
+  assert.strictEqual("mentions" in store.docs.get("1000"), false);
+  assert.strictEqual("replyTo" in store.docs.get("1000"), false);
+});
+
+test("the raw text and its names are bounded", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const ids = Array.from({ length: 60 }, (_, i) => String(100 + i));
+  const members = ids.map((id) => [id, { displayName: `m${id}` }]);
+  const content = ids.map((id) => `<@${id}>`).join("") + "x".repeat(5000);
+  chat.onCreate(message(channel, `<#9>${content}`, { guild: guild(members) }));
+  await drain();
+  const doc = store.docs.get("1000");
+  assert.strictEqual(doc.content.length, 4000);
+  assert.deepStrictEqual(doc.mentions.channels, { 9: "games" });
+  assert.deepStrictEqual(Object.keys(doc.mentions.users), ids.slice(0, 49));
+});
+
+test("attachments are added to the raw text", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  chat.onCreate(
+    message(channel, "<:tak:5>", {
+      attachments: attachments("https://a", "https://b"),
+    }),
+  );
+  await drain();
+  assert.strictEqual(
+    store.docs.get("1000").content,
+    "<:tak:5>\nhttps://a\nhttps://b",
+  );
+});
+
+test("an edit replaces the raw text and the names with it", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const edits = [];
+  const { editChat } = store;
+  store.editChat = (id, fields) => {
+    edits.push(fields);
+    return editChat(id, fields);
+  };
+  const first = message(channel, "hi", { guild: guild() });
+  chat.onCreate(first);
+  await drain();
+
+  // A mention added by the edit is named, as the gateway brings the member
+  const second = message(channel, "hi <@1>", {
+    cleanContent: "hi @Alice",
+    guild: guild([]),
+    mentions: { members: new Map([["1", { displayName: "Alice" }]]) },
+    ...editedAt(SENT + 5),
+  });
+  chat.onUpdate(first, second);
+  await drain();
+  assert.deepStrictEqual(edits, [
+    {
+      text: "hi @Alice",
+      content: "hi <@1>",
+      mentions: { users: { 1: "Alice" } },
+      editedAt: new Date(SENT + 5),
+    },
+  ]);
+  assert.deepStrictEqual(store.docs.get("1000").mentions, {
+    users: { 1: "Alice" },
+  });
+
+  chat.onUpdate(second, message(channel, "bye", editedAt(SENT + 9)));
+  await drain();
+  assert.strictEqual(store.docs.get("1000").content, "bye");
+  assert.strictEqual("mentions" in store.docs.get("1000"), false);
+});
+
+test("an edit that only the raw text shows is stored", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const first = message(channel, "<:tak:5>");
+  chat.onCreate(first);
+  await drain();
+  chat.onUpdate(first, message(channel, "<:tak:6>", editedAt(SENT + 5)));
+  await drain();
+  assert.strictEqual(store.docs.get("1000").content, "<:tak:6>");
+});
+
+test("an edit before the first write replaces the names too", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const first = message(channel, "<@1>", { guild: guild() });
+  chat.onCreate(first);
+  chat.onUpdate(first, message(channel, "no one", editedAt(SENT + 5)));
+  await drain();
+  assert.strictEqual(store.docs.get("1000").content, "no one");
+  assert.strictEqual("mentions" in store.docs.get("1000"), false);
+});
+
+// A reply to the message given, which is gone if there's none
+function reply(channel, answered, fields) {
+  return message(channel, "yes", {
+    type: 19,
+    reference: { messageId: "500" },
+    async fetchReference() {
+      if (!answered) throw h.discordError(10008);
+      return answered;
+    },
+    ...fields,
+  });
+}
+
+test("a reply says what it answers", async (t) => {
+  const { channel, store, errors, chat, drain } = setup(t);
+  const answered = message(channel, "<:tak:5> " + "x".repeat(200), {
+    id: "500",
+  });
+  chat.onCreate(reply(channel, answered));
+  await drain();
+  assert.deepStrictEqual(store.docs.get("1000").replyTo, {
+    id: "500",
+    discordId: "111",
+    name: "Ann",
+    text: ":tak: " + "x".repeat(114),
+  });
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a reply to a message sent from PTN Ninja names its sender", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const posted = message(channel, "gg", {
+    id: "500",
+    webhookId: "7",
+    member: null,
+    author: { id: "7", username: "Bob", bot: true },
+  });
+  chat.onCreate(reply(channel, posted));
+  await drain();
+  assert.deepStrictEqual(store.docs.get("1000").replyTo, {
+    id: "500",
+    discordId: null,
+    name: "Bob",
+    text: "gg",
+  });
+
+  store.docs.set("500", { discordId: "222", name: "Bobby" });
+  chat.onCreate(reply(channel, posted, { id: "1001" }));
+  await drain();
+  const { discordId, name } = store.docs.get("1001").replyTo;
+  assert.deepStrictEqual(
+    { discordId, name },
+    { discordId: "222", name: "Bobby" },
+  );
+});
+
+test("a reply is written when the store can't be read", async (t) => {
+  const { channel, store, errors, chat, drain } = setup(t);
+  store.readChat = async () => {
+    throw new Error("offline");
+  };
+  const posted = message(channel, "gg", {
+    webhookId: "7",
+    author: { id: "7", username: "Bob" },
+  });
+  chat.onCreate(reply(channel, posted));
+  await drain();
+  assert.strictEqual(store.docs.get("1000").replyTo.discordId, null);
+  assert.deepStrictEqual(errors, ["offline"]);
+});
+
+test("a reply to a message that's gone says so", async (t) => {
+  const { channel, store, errors, chat, drain } = setup(t);
+  chat.onCreate(reply(channel, null));
+  await drain();
+  assert.deepStrictEqual(store.docs.get("1000").replyTo, {
+    id: "500",
+    gone: true,
+  });
+  assert.deepStrictEqual(errors, []);
+});
+
+test("a channel with no game has no reply looked up", async (t) => {
+  const { channel, chat, drain } = setup(t, { seed: null });
+  let asked = 0;
+  chat.onCreate(reply(channel, null, { fetchReference: async () => asked++ }));
+  await drain();
+  assert.strictEqual(asked, 0);
+});
+
+test("caught-up messages carry the same fields", async (t) => {
+  const { channel, store, errors, chat, drain } = setup(t);
+  // Fetched messages come without members, so those named are asked for
+  const server = guild([]);
+  server.members.fetch = async (id) => {
+    if (id === "1") return { displayName: "Alice" };
+    throw h.discordError(10007);
+  };
+  const sent = reply(channel, later(channel, 1), {
+    id: "2",
+    createdTimestamp: Date.now() + 2,
+    content: RAW,
+    cleanContent: CLEAN,
+    guild: server,
+  });
+  history(channel, [sent]);
+  await chat.catchUp([THREAD]);
+  await drain();
+  const { content, mentions, replyTo } = store.docs.get("2");
+  assert.deepStrictEqual(
+    { content, mentions, replyTo },
+    {
+      content: RAW,
+      mentions: NAMES,
+      replyTo: { id: "500", discordId: "111", name: "Ann", text: "m1" },
+    },
+  );
+  assert.deepStrictEqual(errors, []);
+});
+
+test("an edit heard while a caught-up reply is looked up is kept", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  let answer;
+  const old = reply(channel, null, {
+    id: "2",
+    createdTimestamp: Date.now() + 2,
+    fetchReference: () => new Promise((resolve) => (answer = resolve)),
+  });
+  history(channel, [old]);
+  const done = chat.catchUp([THREAD]);
+  await settle();
+  chat.onUpdate(old, { ...old, content: "new", cleanContent: "new" });
+  answer(later(channel, 1));
+  await done;
+  await drain();
+  assert.strictEqual(store.docs.get("2").content, "new");
+});
+
+test("a message sent from PTN Ninja stores its text as content", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  const post = message(channel, "<:tak:5> <@1>", {
+    webhookId: "7",
+    guild: guild(),
+    cleanContent: "<:tak:5> @Alice",
+  });
+  chat.record(post, { discordId: "222", name: "Bob", avatar: null });
+  await drain();
+  const doc = store.docs.get("1000");
+  assert.strictEqual(doc.content, ":tak: @Alice");
+  assert.strictEqual(doc.content, doc.text);
+  assert.strictEqual("mentions" in doc, false);
 });

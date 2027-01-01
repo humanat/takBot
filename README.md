@@ -51,6 +51,14 @@ Each player of a mirrored game also gets a public profile (name and avatar) in t
 
 The messages people send in a mirrored game's thread or channel are mirrored into the `chat` collection, under the same prefix, with their authors' names and avatars. Edits and deletions are too.
 
+A message's `text` is plain: mentions are names and custom emoji are `:name:`. Each one also has:
+
+- `content`: the text as Discord holds it, with its formatting marks, mentions and custom emoji, and its attachments' addresses after it, cut at 4,000 characters.
+- `mentions`: the names `content` refers to, as `{ users, roles, channels }`, each mapping IDs to names. A user's is their name in the server, or their username. It holds at most 50, and is left out, as is each empty map, when there are none.
+- `replyTo`: on a reply, the answered message's `id`, its author's `discordId` and `name`, and the first 120 characters of its `text`, or `{ id, gone: true }` if it couldn't be fetched. `discordId` is `null` for a webhook's message that isn't stored.
+
+Messages mirrored before takBot stored these have only `text`. A message sent from PTN Ninja has its `text` as its `content`.
+
 When takBot starts, it catches up on what was said while it was down, up to 1,000 messages per channel. It doesn't catch up on:
 
 - edits and deletions made while it was down;

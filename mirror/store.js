@@ -282,13 +282,25 @@ function openStore(config) {
       });
     },
 
+    // The stored message, or null
+    async readChat(id) {
+      return (await chat().doc(id).get()).data() ?? null;
+    },
+
     // False, with nothing written, for a message that isn't stored
-    async editChat(id, { text, editedAt }) {
+    async editChat(id, { text, content, mentions, editedAt }) {
       const ref = chat().doc(id);
       return db.runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
         if (!snapshot.exists) return false;
-        transaction.update(ref, { text, editedAt });
+        // Left undefined, the names from before the edit would be kept
+        const { FieldValue } = require("firebase-admin/firestore");
+        transaction.update(ref, {
+          text,
+          content,
+          mentions: mentions ?? FieldValue.delete(),
+          editedAt,
+        });
         return true;
       });
     },
