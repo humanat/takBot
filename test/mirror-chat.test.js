@@ -843,14 +843,21 @@ test("catching up keeps nothing it fetches in the cache", async (t) => {
   const { channel, chat } = setup(t);
   const asked = [];
   channel.isThread = () => true;
-  channel.messages = {
-    async fetch(options) {
-      asked.push(options);
-      return new Map();
-    },
+  const fetch = async (options) => {
+    asked.push(options);
+    return options.message
+      ? later(channel, 1)
+      : new Map([
+          ["2", reply(channel, null, { id: "2", createdTimestamp, fetch })],
+        ]);
   };
+  const createdTimestamp = Date.now() + 2;
+  channel.messages = { fetch };
   await chat.catchUp([THREAD]);
-  assert.deepStrictEqual(asked, [{ limit: 100, after: "0", cache: false }]);
+  assert.deepStrictEqual(asked, [
+    { limit: 100, after: "0", cache: false },
+    { message: "500", cache: false },
+  ]);
 });
 
 // A server knowing of Alice, a role and a channel, as discord.js caches them
@@ -995,13 +1002,18 @@ test("an edit before the first write replaces the names too", async (t) => {
 });
 
 // A reply to the message given, which is gone if there's none
-function reply(channel, answered, fields) {
+function reply(channel, answered, { fetch, ...fields } = {}) {
   return message(channel, "yes", {
     type: 19,
     reference: { messageId: "500" },
-    async fetchReference() {
-      if (!answered) throw h.discordError(10008);
-      return answered;
+    channel: {
+      messages: {
+        async fetch(options) {
+          if (fetch) return fetch(options);
+          if (!answered) throw h.discordError(10008);
+          return answered;
+        },
+      },
     },
     ...fields,
   });
@@ -1050,6 +1062,29 @@ test("a reply to a message sent from PTN Ninja names its sender", async (t) => {
   );
 });
 
+test("a reply to a message still to be stored names its sender", async (t) => {
+  const { channel, store, timers, chat, drain } = setup(t);
+  store.failures = 1;
+  const posted = message(channel, "gg", {
+    id: "500",
+    webhookId: "7",
+    author: { id: "7", username: "Bob", bot: true },
+  });
+  chat.record(posted, { discordId: "222", name: "Bobby", avatar: null });
+  await settle();
+  assert.strictEqual(timers.length, 1);
+
+  chat.onCreate(reply(channel, posted));
+  await settle();
+  assert.strictEqual(store.docs.has("500"), false);
+  const { discordId, name } = store.docs.get("1000").replyTo;
+  assert.deepStrictEqual(
+    { discordId, name },
+    { discordId: "222", name: "Bobby" },
+  );
+  await drain();
+});
+
 test("a reply is written when the store can't be read", async (t) => {
   const { channel, store, errors, chat, drain } = setup(t);
   store.readChat = async () => {
@@ -1079,7 +1114,7 @@ test("a reply to a message that's gone says so", async (t) => {
 test("a channel with no game has no reply looked up", async (t) => {
   const { channel, chat, drain } = setup(t, { seed: null });
   let asked = 0;
-  chat.onCreate(reply(channel, null, { fetchReference: async () => asked++ }));
+  chat.onCreate(reply(channel, null, { fetch: async () => asked++ }));
   await drain();
   assert.strictEqual(asked, 0);
 });
@@ -1120,7 +1155,7 @@ test("an edit heard while a caught-up reply is looked up is kept", async (t) => 
   const old = reply(channel, null, {
     id: "2",
     createdTimestamp: Date.now() + 2,
-    fetchReference: () => new Promise((resolve) => (answer = resolve)),
+    fetch: () => new Promise((resolve) => (answer = resolve)),
   });
   history(channel, [old]);
   const done = chat.catchUp([THREAD]);
@@ -1130,6 +1165,44 @@ test("an edit heard while a caught-up reply is looked up is kept", async (t) => 
   await done;
   await drain();
   assert.strictEqual(store.docs.get("2").content, "new");
+});
+
+test("a deletion heard while a caught-up reply is looked up is kept", async (t) => {
+  const { channel, store, chat, drain } = setup(t);
+  let answer;
+  const old = reply(channel, null, {
+    id: "2",
+    createdTimestamp: Date.now() + 2,
+    fetch: () => new Promise((resolve) => (answer = resolve)),
+  });
+  history(channel, [old]);
+  const done = chat.catchUp([THREAD]);
+  await settle();
+  chat.onDelete(old);
+  answer(later(channel, 1));
+  await done;
+  await drain();
+  assert.strictEqual(store.docs.size, 0);
+});
+
+test("a stop while a page is fetched starts no lookups", async (t) => {
+  const { channel, chat, drain } = setup(t);
+  let asked = 0;
+  channel.isThread = () => true;
+  channel.messages = {
+    async fetch() {
+      chat.stop();
+      const fields = {
+        id: "2",
+        createdTimestamp: Date.now() + 2,
+        fetch: async () => asked++,
+      };
+      return new Map([["2", reply(channel, null, fields)]]);
+    },
+  };
+  await chat.catchUp([THREAD]);
+  await drain();
+  assert.strictEqual(asked, 0);
 });
 
 test("a message sent from PTN Ninja stores its text as content", async (t) => {

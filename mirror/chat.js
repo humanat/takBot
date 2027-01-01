@@ -196,7 +196,10 @@ function createChat({
     }
     let stored = null;
     try {
-      stored = await store.readChat(msg.id);
+      // It may be waiting to be written
+      stored =
+        (await unwritten.get(msg.id)?.document) ??
+        (await store.readChat(msg.id));
     } catch (err) {
       report(err);
     }
@@ -212,7 +215,11 @@ function createChat({
     if (!id) return null;
     let answered;
     try {
-      answered = await msg.fetchReference();
+      // Not kept in discord.js's cache, as there's little memory to spare
+      answered = await msg.channel.messages.fetch({
+        message: id,
+        cache: false,
+      });
     } catch {
       return { id, gone: true };
     }
@@ -451,6 +458,7 @@ function createChat({
         after,
         cache: false,
       });
+      if (isStopped) return false;
       const page = [...fetched.values()].sort((a, b) =>
         BigInt(a.id) < BigInt(b.id) ? -1 : 1,
       );
@@ -547,7 +555,7 @@ function createChat({
       const text = storedText(msg);
       if (!text) return;
       const author = { discordId, name, avatar };
-      // Posted with nothing in it for Discord to mark up or ping
+      // Stored as its plain text, with no names to look up
       const rich = { content: text };
       create(msg, { text, rich, author, via: "app", gameId });
     }),
