@@ -30,6 +30,8 @@
 
 `/tak` without an opponent posts an open game that anyone can join with its button. Where open games are posted, takBot needs these permissions: View Channel, Send Messages, Read Message History (to find an open game's message again), Create Public Threads and Manage Threads and Posts (to remove the game's thread if adding a player fails). A moderator who deletes an open game's message removes the game everywhere. Run `node deploy-commands` again after updating, or Discord keeps requiring an opponent.
 
+An open game's post can also ping a role, for those who want to hear of them: see `seekPingRole` under [Mirror](#mirror).
+
 takBot keeps its open games in `data/seeks.json`. It writes `seeks.json.tmp` beside it first, and renames a file it can't read to `seeks.json.unreadable-<time>`, then carries on with no open games.
 
 ## Mirror
@@ -43,6 +45,7 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 - `guilds`: the servers whose games are mirrored, by guild ID. A server's `homeChannelId`, a channel ID as a string of digits, is optional; replace the template's zeros with it, or remove it. It's the channel where takBot makes the thread for a game started from PTN Ninja.
 - `chat`: whether takBot mirrors the chat of a mirrored game's thread. `true` if left out.
 - `seeks`: whether takBot mirrors open games into the `seeks` collection, under the same prefix, for PTN Ninja to list. `true` if left out.
+- `seekPingRole`: a role ID, as a string of digits, which the post of an open game mentions, whether it came from `/tak` or PTN Ninja. `null`, or left out, pings nobody. It works whatever `seeks` says, and in any server that has the role, listed in `guilds` or not. A poster's open games ping at most once an hour in each server; the rest are posted without the mention, and a restart forgets the hour. The role must allow anyone to mention it, or takBot needs the "Mention @everyone, @here, and All Roles" permission: otherwise the mention shows but notifies nobody.
 - `requests`: whether takBot acts on the requests PTN Ninja makes for players (moves, undos, draws, resignations, rematches and new games), in the `requests` collection under the same prefix. `true` if left out.
 
 Each open game posted in a listed server is mirrored while anyone can join it, unless it's blind or the channel it's in isn't visible to everyone. A joined one is marked with the game and who joined, and deleted one to two hours later. Setting `seeks` to `false`, or removing a server from `guilds`, leaves the documents already written, to delete by hand.

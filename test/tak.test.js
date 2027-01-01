@@ -597,3 +597,20 @@ test("/tak in a game's channel starts though it can't be renamed", async (t) => 
     [[failure]],
   );
 });
+
+test("a game with an opponent never pings the role", async (t) => {
+  h.useTempRoot(t);
+  seeks.load();
+  seeks.setPingRole("123");
+  t.after(() => seeks.setPingRole(null));
+  const home = h.fakeChannel("500", "tak-challenges");
+  home.guild = { roles: { cache: new Map([["123", {}]]) } };
+  const ix = slash(home, {});
+  await tak.execute(ix, client);
+  const sent = [...home.sent, ...home.createdThreads[0].sent, ...ix.replies];
+  assert.ok(sent.length > 1);
+  for (const { content, allowedMentions } of sent) {
+    assert.ok(!content.includes("<@&"), content);
+    assert.strictEqual(allowedMentions?.roles, undefined);
+  }
+});

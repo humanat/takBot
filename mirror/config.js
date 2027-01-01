@@ -29,6 +29,7 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
     requests: true,
     chat: true,
     seeks: true,
+    seekPingRole: null,
     ...parsed,
   };
   if (typeof config.projectId !== "string" || !config.projectId) {
@@ -67,6 +68,10 @@ function loadConfig(file = path.join(__dirname, "..", "mirror.json")) {
   }
   if (typeof config.seeks !== "boolean") {
     throw invalid("seeks must be true or false");
+  }
+  const role = config.seekPingRole;
+  if (role !== null && !(typeof role === "string" && /^\d+$/.test(role))) {
+    throw invalid("seekPingRole must be a string of digits or null");
   }
   if (config.appUrl !== null) {
     if (

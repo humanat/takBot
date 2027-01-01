@@ -1476,3 +1476,16 @@ test("the seeks file beside the channels' folders is no error to the start's sca
   );
   assert.deepStrictEqual(errors, []);
 });
+
+test("the mirror's start sets the role seeks ping, mirrored or not", async (t) => {
+  const { home, post } = seekWorld(t);
+  home.guild.roles = { cache: new Map([["123", {}]]) };
+  const { mirror } = startSeekMirror(t, seekStore(), {
+    config: { ...seekConfig, seeks: false, seekPingRole: "123" },
+  });
+  await post();
+  assert.match(home.sent[0].content, / <@&123>$/);
+  mirror.stop();
+  await post({ size: 5 }, h.fakeMember("222", "Bob"));
+  assert.ok(!home.sent[1].content.includes("<@&"));
+});

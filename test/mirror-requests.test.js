@@ -2046,3 +2046,14 @@ test("a seek posted where not everyone can see is answered as unlisted", async (
   const { result } = await send(world, "newGame", { size: 5 });
   assert.strictEqual(result.listed, false);
 });
+
+test("a seek posted from PTN Ninja pings it too", async (t) => {
+  const world = setup(t);
+  seeks.setPingRole("123");
+  t.after(() => seeks.setPingRole(null));
+  world.home.guild.roles = { cache: new Map([["123", {}]]) };
+  await postSeek(world);
+  const [{ content, allowedMentions }] = world.home.sent;
+  assert.match(content, /^Ann is looking for a game: 5x5 <@&123>$/);
+  assert.deepStrictEqual(allowedMentions, { parse: [], roles: ["123"] });
+});

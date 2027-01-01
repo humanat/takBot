@@ -379,6 +379,8 @@ function start(
   try {
     if (config === undefined) config = loadConfig();
     if (!config) return null;
+    // Not part of the mirroring, so set even if there's no store to be had
+    seeks.setPingRole(config.seekPingRole ?? null);
     store = store || openStore(config);
   } catch (err) {
     onError(err);
@@ -509,6 +511,7 @@ function start(
       lookUpChannel = null;
       setLiveLink(null);
       setAppUrl(null);
+      seeks.setPingRole(null);
     },
     // Resolves once the start's catching up, every request being handled and
     // every job are done

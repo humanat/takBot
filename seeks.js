@@ -28,6 +28,8 @@ const BUTTON_WORDING = {
   [UNAVAILABLE]: "That game was already taken or is gone.",
 };
 const EXPIRY_CHECK_MS = 36e5; // 1 hour
+// At most one ping per poster per server in this long
+const SEEK_PING_COOLDOWN_MS = 36e5; // 1 hour
 // Discord's answers that a channel or a message isn't there
 const GONE = [10003, 10008];
 const isGone = (err) => GONE.includes(err?.code);
@@ -45,6 +47,29 @@ const claimed = new Set();
 const posting = new Set();
 // The ids of those whose message is being sent, and so aren't kept yet
 const sending = new Set();
+// The role a seek's post mentions, or null for none
+let pingRole = null;
+// When each guild:member's post last pinged it. Only ever in memory, as a
+// restart allowing one early ping does no harm.
+const pinged = new Map();
+
+function setPingRole(role) {
+  pingRole = role;
+}
+
+// Whether a post by this guild:member is to mention the role
+function shouldPing(guild, poster, now) {
+  if (!pingRole || !guild.roles.cache.has(pingRole)) return false;
+  return !(now - pinged.get(poster) < SEEK_PING_COOLDOWN_MS);
+}
+
+function notePing(poster, now) {
+  // Those past their cooldown no longer matter, so the map can't keep growing
+  for (const [key, at] of pinged) {
+    if (now - at >= SEEK_PING_COOLDOWN_MS) pinged.delete(key);
+  }
+  pinged.set(poster, now);
+}
 
 const isExpired = (seek, now = Date.now()) => now >= seek.expiresAt;
 const escaped = (displayName) => actorName({ member: { displayName } });
@@ -57,6 +82,7 @@ function load() {
   const file = paths.seeksFile();
   seeks = new Map();
   unsaved = false;
+  pinged.clear();
   try {
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     seeks = new Map(saved.map((seek) => [seek.id, seek]));
@@ -159,7 +185,7 @@ function remove(seek, kind, extra) {
 
 // `error` is worded for the poster. A second seek's links to the first, and
 // comes with the bare `reason` for callers that word refusals themselves.
-async function post({ channel, member, params }) {
+async function post({ channel, member, params, now = Date.now() }) {
   // Only where joining makes a thread: elsewhere another game could take its
   // place first
   if (channel.isThread() || !channel.threads || isGameChannel({ channel })) {
@@ -187,7 +213,7 @@ async function post({ channel, member, params }) {
   if (error) return { error };
 
   posting.add(poster);
-  const createdAt = Date.now();
+  const createdAt = now;
   const id = createdAt + crypto.randomBytes(2).toString("hex");
   sending.add(id);
   try {
@@ -210,11 +236,15 @@ async function post({ channel, member, params }) {
       expiresAt: createdAt + SEEK_TTL_MS,
     };
     const name = escaped(seek.posterName);
+    const text = `${name} is looking for a game: ${gameSummary(seek.params)}`;
+    const ping = shouldPing(channel.guild, poster, now);
     const message = await channel.send({
-      content: `${name} is looking for a game: ${gameSummary(seek.params)}`,
+      content: ping ? `${text} <@&${pingRole}>` : text,
       components: components(seek),
-      allowedMentions: { parse: [] },
+      allowedMentions: { parse: [], ...(ping && { roles: [pingRole] }) },
     });
+    // The role has been pinged, whatever happens to the seek from here
+    if (ping) notePing(poster, now);
     seek.messageId = message.id;
     seeks.set(seek.id, seek);
     if (!save()) {
@@ -430,6 +460,8 @@ async function start(client) {
 
 module.exports = {
   SEEK_TTL_MS,
+  SEEK_PING_COOLDOWN_MS,
+  setPingRole,
   messageUrl,
   load,
   all,

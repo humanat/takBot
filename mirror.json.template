@@ -6,5 +6,6 @@
   "requests": true,
   "chat": true,
   "seeks": true,
+  "seekPingRole": null,
   "guilds": { "your-guild-id": { "homeChannelId": "000000000000000000" } }
 }

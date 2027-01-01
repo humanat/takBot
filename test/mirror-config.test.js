@@ -43,7 +43,16 @@ test("the optional settings have defaults", (t) => {
     requests: true,
     chat: true,
     seeks: true,
+    seekPingRole: null,
   });
+});
+
+test("seekPingRole keeps a role ID", (t) => {
+  const file = configFile(
+    t,
+    '{ "projectId": "demo-takbot", "collectionPrefix": "", "seekPingRole": "123456789012345678" }',
+  );
+  assert.strictEqual(loadConfig(file).seekPingRole, "123456789012345678");
 });
 
 test("a config without a project is refused", (t) => {
@@ -123,6 +132,7 @@ test("settings of the wrong kind are refused", (t) => {
     ["requests", [null, "false", 0, {}]],
     ["chat", [null, "no", 0, {}]],
     ["seeks", [null, "no", 0, {}]],
+    ["seekPingRole", ["abc", "", 5, false, {}, ["1"], "12a"]],
   ];
   for (const [key, values] of refused) {
     for (const value of values) {

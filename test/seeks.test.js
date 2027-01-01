@@ -1080,3 +1080,118 @@ test("bot.js wires up seeks: buttons, deletions and start", async (t) => {
   client.emit(events.ThreadDelete, home);
   assert.strictEqual(seeks.get(again.id), undefined);
 });
+
+const HOUR = 36e5;
+const PINGED = { parse: [], roles: ["123"] };
+
+// setup(), with the ping role set and the server having it
+function pingSetup(t) {
+  const world = setup(t);
+  seeks.setPingRole("123");
+  t.after(() => seeks.setPingRole(null));
+  world.home.guild.roles = { cache: new Map([["123", {}]]) };
+  const postAt = (now, member = alice(), channel = world.home) =>
+    seeks.post({ channel, member, params: OPTIONS, now });
+  // Posted and then cancelled, so that the poster can post again. Returns
+  // whether the post pinged.
+  const pingsAt = async (now, member = alice()) => {
+    const { seek } = await postAt(now, member);
+    const pinged = world.home.sent.at(-1).content.includes("<@&123>");
+    await seeks.cancel({
+      id: seek.id,
+      memberId: member.id,
+      client: world.client,
+    });
+    return pinged;
+  };
+  return { ...world, postAt, pingsAt };
+}
+
+const PLAIN = "Alice is looking for a game: 5x5, komi 2, white";
+
+test("without a ping role a seek's post is what it was", async (t) => {
+  const { home, post } = setup(t);
+  await post();
+  const [{ content, allowedMentions }] = home.sent;
+  assert.deepStrictEqual(
+    { content, allowedMentions },
+    { content: PLAIN, allowedMentions: { parse: [] } },
+  );
+});
+
+test("a seek's post pings the role, and only the role", async (t) => {
+  const { home, post } = pingSetup(t);
+  await post();
+  const [{ content, allowedMentions }] = home.sent;
+  assert.strictEqual(content, `${PLAIN} <@&123>`);
+  assert.deepStrictEqual(allowedMentions, PINGED);
+});
+
+test("a second seek within the hour isn't pinged; one after it is", async (t) => {
+  const { home, pingsAt } = pingSetup(t);
+  const now = Date.now();
+  assert.strictEqual(await pingsAt(now), true);
+  assert.strictEqual(await pingsAt(now + HOUR - 1), false);
+  assert.deepStrictEqual(home.sent.at(-1).allowedMentions, { parse: [] });
+  // Counted from the last ping, not from the post that went without one
+  assert.strictEqual(await pingsAt(now + HOUR), true);
+  assert.deepStrictEqual(home.sent.at(-1).allowedMentions, PINGED);
+});
+
+test("one poster's cooldown isn't another's", async (t) => {
+  const { pingsAt } = pingSetup(t);
+  const now = Date.now();
+  assert.strictEqual(await pingsAt(now, alice()), true);
+  assert.strictEqual(await pingsAt(now + 1, bob()), true);
+  assert.strictEqual(await pingsAt(now + 2, alice()), false);
+});
+
+test("a poster's cooldown in one server isn't theirs in another", async (t) => {
+  const { home, postAt } = pingSetup(t);
+  const other = h.fakeChannel("501", "tak-challenges");
+  other.guildId = "g2";
+  other.guild = home.guild;
+  const now = Date.now();
+  await postAt(now);
+  await postAt(now + 1, alice(), other);
+  assert.deepStrictEqual(other.sent[0].allowedMentions, PINGED);
+});
+
+test("a post that fails doesn't start the cooldown", async (t) => {
+  const { home, pingsAt, postAt } = pingSetup(t);
+  t.mock.method(console, "error", () => {});
+  const { send } = home;
+  home.send = async () => {
+    throw h.discordError(50013);
+  };
+  const now = Date.now();
+  await postAt(now);
+  home.send = send;
+  assert.strictEqual(await pingsAt(now + 1), true);
+});
+
+test("a role the server doesn't have isn't mentioned", async (t) => {
+  const { home, post } = pingSetup(t);
+  home.guild.roles.cache.clear();
+  const { seek } = await post();
+  assert.ok(seek);
+  const [{ content, allowedMentions }] = home.sent;
+  assert.strictEqual(content, PLAIN);
+  assert.deepStrictEqual(allowedMentions, { parse: [] });
+});
+
+test("the closed message doesn't carry the role", async (t) => {
+  const { client, join, message, post } = pingSetup(t);
+  const cancelled = (await post()).seek;
+  await seeks.cancel({ id: cancelled.id, memberId: "111", client });
+  const joined = (await post(OPTIONS, bob())).seek;
+  await join(joined.id, cy());
+  const expired = (await post(OPTIONS, cy())).seek;
+  await seeks.expire(client, expired.expiresAt);
+  for (const seek of [cancelled, joined, expired]) {
+    const { content, edits } = await message(seek);
+    assert.strictEqual(edits.length, 1);
+    assert.ok(!content.includes("<@&"), content);
+    assert.deepStrictEqual(edits[0].allowedMentions, { parse: [] });
+  }
+});
