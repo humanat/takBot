@@ -69,7 +69,12 @@ const storedImage = (url = null, { id, url: link } = PNG) => ({
 // Records what's asked of it, as [method, argument], and copies nothing
 function fakeImages() {
   const calls = [];
-  const images = { calls, idle: async () => {}, stop() {} };
+  const images = {
+    calls,
+    idle: async () => {},
+    settled: async () => {},
+    stop() {},
+  };
   for (const method of ["copy", "remove", "removeMessage"]) {
     images[method] = (argument) => void calls.push([method, argument]);
   }
@@ -1479,7 +1484,7 @@ test("a caught-up message's images are copied; one already stored isn't copied a
 test("no more is caught up while a page's images are being copied", async (t) => {
   const images = fakeImages();
   let copied;
-  images.idle = () =>
+  images.settled = () =>
     images.calls.length
       ? new Promise((resolve) => (copied = resolve))
       : Promise.resolve();
@@ -1497,6 +1502,87 @@ test("no more is caught up while a page's images are being copied", async (t) =>
   copied();
   await done;
   assert.deepStrictEqual(asked, ["0", "100"]);
+});
+
+test("a failing image doesn't hold the next page", async (t) => {
+  const { createImages } = require("../mirror/images");
+  const delays = [];
+  const images = createImages({
+    store: {},
+    bucket: {},
+    onError: () => {},
+    fetch: async () => {
+      throw new Error("offline");
+    },
+    // Never fired
+    setTimeout: (callback, ms) => void delays.push(ms),
+  });
+  const { channel, store, chat } = setup(t, { images });
+  const sent = Array.from({ length: 101 }, (_, i) => later(channel, i + 1));
+  Object.assign(sent[0], attached(PNG));
+  history(channel, sent);
+  const done = chat.catchUp([THREAD]);
+  for (let i = 0; i < 20; i++) await settle();
+  assert.deepStrictEqual(delays, [5000]);
+  assert.strictEqual(store.docs.has("101"), true);
+  await done;
+  chat.stop();
+});
+
+test("an edit during a copy doesn't lose the image", async (t) => {
+  const { createImages } = require("../mirror/images");
+  const files = new Map();
+  const timers = [];
+  let fetches = 0;
+  let puts = 0;
+  let land;
+  // Filled in by setup()
+  const store = {};
+  const images = createImages({
+    store,
+    bucket: {
+      async put(path) {
+        if (++puts > 1) throw new Error("offline");
+        await new Promise((resolve) => (land = resolve));
+        files.set(path, true);
+      },
+      remove: async (path) => void files.delete(path),
+      addressOf: (path) => path,
+    },
+    onError: () => {},
+    fetch: async () => {
+      fetches++;
+      return new Response("x");
+    },
+    setTimeout: (callback) => void timers.push(callback),
+  });
+  const world = setup(t, { images });
+  const { channel, chat } = world;
+  store.readChat = world.store.readChat;
+  store.setImageUrl = async (id, imageId, url) => {
+    const found = world.store.docs
+      .get(id)
+      ?.images?.find((image) => image.id === imageId);
+    if (found) found.url = url;
+    return !!found;
+  };
+  const first = message(channel, "look", attached(PNG));
+  chat.onCreate(first);
+  while (!land) await settle();
+  const fields = { ...attached(PNG), ...editedAt(SENT + 5) };
+  chat.onUpdate(first, message(channel, "see", fields));
+  await settle();
+  assert.strictEqual(world.store.docs.get("1000").content, "see");
+  land();
+  for (let i = 0; i < 20; i++) {
+    await settle();
+    timers.splice(0).forEach((fire) => fire());
+  }
+  await images.idle();
+  const [{ url }] = world.store.docs.get("1000").images;
+  assert.ok(url);
+  assert.deepStrictEqual([...files.keys()], [url]);
+  assert.strictEqual(fetches, 1);
 });
 
 test("a reply to a bare image names the file", async (t) => {

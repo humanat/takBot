@@ -506,8 +506,9 @@ function createChat({
     let after = lastId ?? "0";
     let left = MAX_CAUGHT_UP;
     while (left > 0 && !isStopped) {
-      // Or the images of page after page would pile up
-      if (images) await images.idle();
+      // Or the images of page after page would pile up. Not for those waiting
+      // to be tried again, as the next messages mustn't be held up by them.
+      if (images) await images.settled();
       if (isStopped) return false;
       // Not kept in discord.js's cache, as there's little memory to spare
       const fetched = await channel.messages.fetch({

@@ -82,6 +82,12 @@ function setup({
       stored.push(args);
       return store.isStored;
     },
+    async readChat(id) {
+      const images = stored
+        .filter(([storedId]) => storedId === id)
+        .map(([, imageId, url]) => ({ id: imageId, url }));
+      return store.isStored ? { images } : null;
+    },
   };
   const images = createImages({
     store,
@@ -295,6 +301,7 @@ test("a copy whose address can't be stored leaves no file", async () => {
       async setImageUrl() {
         throw Object.assign(new Error("offline"), { code: 14 });
       },
+      readChat: async () => ({ images: [image("5")] }),
     },
   });
   images.copy({ id: "1000", gameId: "g1", images: [image("5")] });
@@ -307,6 +314,81 @@ test("a copy whose address can't be stored leaves no file", async () => {
     messages()[0],
     "Image copy failed: message 1000, image 5: 14",
   );
+});
+
+test("a repeated copy that fails leaves a file that's pointed to", async () => {
+  const { images, bucket, stored, store, messages, fire } = setup();
+  const copy = { id: "1000", gameId: "g1", images: [image("5")] };
+  images.copy(copy);
+  await images.idle();
+  // As when an edit read the message just before the address was stored
+  bucket.put = async () => {
+    throw new Error("offline");
+  };
+  const { readChat } = store;
+  store.readChat = async () => {
+    store.readChat = readChat;
+    throw Object.assign(new Error("offline"), { code: 14 });
+  };
+  images.copy(copy);
+  await settle();
+  // Giving up, it can't ask whether the file is needed until it's tried again
+  for (let i = 0; i < 4; i++) await fire();
+  assert.strictEqual(stored.length, 1);
+  assert.deepStrictEqual(bucket.removed, []);
+  assert.deepStrictEqual([...bucket.files.keys()], ["staging_chat/g1/1000/5"]);
+  assert.strictEqual(
+    messages().at(-1),
+    "Image removal failed: staging_chat/g1/1000/5: 14",
+  );
+});
+
+test("an image edited out between tries leaves no file", async () => {
+  const { images, bucket, store } = setup();
+  store.setImageUrl = async () => {
+    throw new Error("offline");
+  };
+  images.copy({ id: "1000", gameId: "g1", images: [image("5")] });
+  await settle();
+  assert.strictEqual(bucket.files.size, 1);
+  images.copy({ id: "1000", gameId: "g1", images: [] });
+  await settle();
+  assert.strictEqual(bucket.files.size, 0);
+});
+
+test("a file isn't written while an earlier one there is being removed", async () => {
+  const { images, bucket } = setup();
+  const { remove } = bucket;
+  let finish;
+  bucket.remove = async (path) => {
+    await new Promise((resolve) => (finish = resolve));
+    return remove(path);
+  };
+  images.remove({ id: "1000", gameId: "g1", imageIds: ["5"] });
+  images.copy({ id: "1000", gameId: "g1", images: [image("5")] });
+  await settle();
+  assert.strictEqual(bucket.files.size, 0);
+  finish();
+  await images.idle();
+  assert.strictEqual(bucket.files.size, 1);
+});
+
+test("settled doesn't wait for a retry, as idle does", async () => {
+  const { images, fire } = setup({
+    answer: async () => {
+      throw new Error("offline");
+    },
+  });
+  images.copy({ id: "1", gameId: "g1", images: [image("5"), image("6")] });
+  let isIdle = false;
+  images.idle().then(() => (isIdle = true));
+  await images.settled();
+  await images.settled();
+  await settle();
+  assert.strictEqual(isIdle, false);
+  await fire();
+  await fire();
+  assert.strictEqual(isIdle, true);
 });
 
 test("a refusal isn't retried", async () => {
