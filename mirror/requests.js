@@ -530,9 +530,7 @@ function createHandler({
       // those who have left
       (await fetched(guild.members.fetch({ user: id, force: true })));
     const member = await fetchMember(discordId);
-    if (!member) {
-      return reject(type === "joinSeek" ? NO_SEEK : "Not in the server");
-    }
+    if (!member) return reject("Not in the server");
     let opponent;
     if (type === "newGame" && !postsSeek(request)) {
       opponent = await fetchMember(payload.opponentId);

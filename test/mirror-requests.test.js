@@ -1883,13 +1883,13 @@ for (const [what, arrange] of [
   });
 }
 
-test("a joiner who has left the server is told the seek is unavailable", async (t) => {
+test("a joiner who has left the server is told so", async (t) => {
   const world = setup(t);
   const { id } = await postSeek(world);
   world.members.delete("222");
   assert.deepStrictEqual(
     await send(world, "joinSeek", { seekId: id }, world.asBob),
-    rejected("Seek unavailable"),
+    rejected("Not in the server"),
   );
 });
 

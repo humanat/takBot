@@ -88,7 +88,7 @@ Three requests are about open games:
 
 With `seeks` set to `false`, all three are rejected as `Invalid request`. Otherwise, besides the reasons other requests can be rejected for, they can be rejected as:
 
-- `Seek unavailable`: the open game is gone or being started, its server isn't listed, the joiner isn't in the server or can't view its channel, or a cancel comes from someone else;
+- `Seek unavailable`: the open game is gone or being started, its server isn't listed, the joiner can't view its channel, or a cancel comes from someone else;
 - `Not allowed to post`: the sender is timed out, or is posting one and can't view `homeChannelId` or use slash commands there;
 - `You already have an open game`;
 - `That's your own game`;
