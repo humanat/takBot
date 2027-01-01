@@ -373,6 +373,24 @@ test("a file isn't written while an earlier one there is being removed", async (
   assert.strictEqual(bucket.files.size, 1);
 });
 
+test("a name that isn't one is refused", async () => {
+  const { images, bucket, fetched, delays, messages } = setup();
+  for (const bad of [undefined, null, "", 5, "a/b"]) {
+    images.removeGame(bad);
+    images.removeMessage({ id: bad, gameId: "g1" });
+    images.removeMessage({ id: "1000", gameId: bad });
+    images.remove({ id: "1000", gameId: "g1", imageIds: [bad] });
+    images.copy({ id: "1000", gameId: bad, images: [image("5")] });
+  }
+  await images.idle();
+  await settle();
+  assert.deepStrictEqual(bucket.removed, []);
+  assert.deepStrictEqual(fetched, []);
+  assert.deepStrictEqual(delays, []);
+  assert.strictEqual(messages().length, 25);
+  assert.ok(messages().every((message) => message.endsWith(": REFUSED")));
+});
+
 test("settled doesn't wait for a retry, as idle does", async () => {
   const { images, fire } = setup({
     answer: async () => {

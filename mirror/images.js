@@ -50,6 +50,11 @@ const messageFolder = (prefix, { gameId, messageId }) =>
 const imagePath = (prefix, { gameId, messageId, imageId }) =>
   `${messageFolder(prefix, { gameId, messageId })}${imageId}`;
 
+// Whether each is fit to name a folder or file. Without this, a missing game
+// would be the folder "undefined".
+const areNames = (...ids) =>
+  ids.every((id) => typeof id === "string" && id && !id.includes("/"));
+
 // A failure of our own, whose message is safe to report
 class CopyError extends Error {
   constructor(reason, { isFinal = false } = {}) {
@@ -119,6 +124,7 @@ function createImages({
   // another's place. `ids` are those the path was made of.
   function pushRemoval(path, ids, removeIt) {
     const refuse = () => report(`Image removal failed: ${path}: REFUSED`);
+    if (!areNames(...ids)) return refuse();
     removals.push(path, async () => {
       const removal = removeIt();
       const ended = removal.catch(() => {});
@@ -272,6 +278,12 @@ function createImages({
           messageId: id,
           imageId: image.id,
         });
+        if (!areNames(gameId, id, image.id)) {
+          report(
+            `Image copy failed: message ${id}, image ${image.id}: REFUSED`,
+          );
+          continue;
+        }
         const earlier = forgotten.get(path);
         forgotten.delete(path);
         if (earlier && earlier === running) {

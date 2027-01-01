@@ -46,7 +46,7 @@ takBot can mirror its games into Firestore. It does so only when there is a `mir
 - `chat`: whether takBot mirrors the chat of a mirrored game's thread. `true` if left out.
 - `seeks`: whether takBot mirrors open games into the `seeks` collection, under the same prefix, for PTN Ninja to list. `true` if left out.
 - `seekPingRole`: a role ID, as a string of digits, which the post of an open game mentions, whether it came from `/tak` or PTN Ninja. `null`, or left out, pings nobody. It works whatever `seeks` says, and in any server that has the role, listed in `guilds` or not. A poster's open games ping at most once an hour in each server; the rest are posted without the mention, and a restart forgets the hour. The role must allow anyone to mention it, or takBot needs the "Mention @everyone, @here, and All Roles" permission: otherwise the mention shows but notifies nobody.
-- `storageBucket`: the name of the Firebase Storage bucket, such as `your-firebase-project.appspot.com`, where takBot keeps a copy of the images in the chat. The service account needs the Storage Object User role on that bucket. `null`, or left out, copies nothing, and images stay links that stop working after about a day; so does setting `chat` to `false`. Turning it off leaves the copies already made, to delete by hand.
+- `storageBucket`: the name of the Firebase Storage bucket, such as `your-firebase-project.appspot.com`, where takBot keeps a copy of the images in the chat. The service account needs the Storage Object User role on that bucket. `null`, or left out, copies nothing, and images stay links that stop working after about a day; so does setting `chat` to `false`. Turning it off leaves the copies already made, to delete by hand, and the `images` of messages already stored: a later edit can show an image twice, in `images` and as a link in `content`, and an image edited out stays in `images`.
 - `requests`: whether takBot acts on the requests PTN Ninja makes for players (moves, undos, draws, resignations, rematches and new games), in the `requests` collection under the same prefix. `true` if left out.
 
 Each open game posted in a listed server is mirrored while anyone can join it, unless it's blind or the channel it's in isn't visible to everyone. A joined one is marked with the game and who joined, and deleted one to two hours later. Setting `seeks` to `false`, or removing a server from `guilds`, leaves the documents already written, to delete by hand.
@@ -68,6 +68,8 @@ A restart or stop can leave behind:
 
 - images with a `null` `url`, if their message was stored but they weren't copied yet. They aren't tried again, unless the message is edited.
 - copies nothing points to, if they weren't deleted yet, or if the message was deleted while takBot was down.
+
+An edit or deletion can leave such copies behind without a restart too, if Firestore makes the change but its answer is lost: tried again, it finds nothing to remove.
 
 Messages mirrored before takBot stored these have only `text`. A message sent from PTN Ninja has its `text` as its `content`.
 
