@@ -1091,6 +1091,7 @@ test("a reply is written when the store can't be read", async (t) => {
     throw new Error("offline");
   };
   const posted = message(channel, "gg", {
+    id: "500",
     webhookId: "7",
     author: { id: "7", username: "Bob" },
   });
